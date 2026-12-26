@@ -1,0 +1,56 @@
+{
+  "name": "solekeeper-shoe-store",
+  "version": "1.0.0",
+  "description": "Local shoe-store sales, inventory, customer and Telegram accounting app backed by MySQL",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "node server/start.mjs dev",
+    "web:dev": "vinext dev --hostname 127.0.0.1",
+    "api": "node --no-warnings server/index.mjs",
+    "build": "vinext build",
+    "start": "node server/start.mjs prod",
+    "web:start": "vinext start --hostname 127.0.0.1",
+    "db:init": "node --no-warnings server/init-db.mjs",
+    "db:setup": "node --no-warnings server/setup-mysql.mjs",
+    "db:migrate": "node --no-warnings server/init-db.mjs",
+    "db:restore": "node --no-warnings server/restore.mjs",
+    "test": "npm run build && node --no-warnings --test --test-concurrency=1 tests/database.test.mjs tests/api.test.mjs tests/debt-ledger.test.mjs tests/rendered-html.test.mjs tests/local-production.test.mjs",
+    "seed:hossein": "node --no-warnings server/seed-hossein-test.mjs",
+    "clean:test-data": "node --no-warnings server/remove-hossein-test-data.mjs",
+    "check": "npm run lint && npm test && npm run doctor",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "doctor": "node --no-warnings server/doctor.mjs",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@fontsource-variable/vazirmatn": "^5.3.0",
+    "drizzle-orm": "0.45.2",
+    "mysql2": "^3.27.0",
+    "next": "16.2.6",
+    "pg": "^8.23.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.37.1",
+    "@tailwindcss/postcss": "4.2.1",
+    "@types/node": "22.19.19",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.0.2",
+    "@vitejs/plugin-rsc": "0.5.26",
+    "drizzle-kit": "0.31.10",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.2.6",
+    "react-server-dom-webpack": "19.2.6",
+    "tailwindcss": "4.2.1",
+    "typescript": "5.9.3",
+    "vinext": "0.0.50",
+    "vite": "8.0.13",
+    "wrangler": "4.92.0"
+  },
+  "type": "module"
+}

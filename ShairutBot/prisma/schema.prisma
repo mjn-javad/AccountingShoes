@@ -1,0 +1,125 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+model User {
+  id           String   @id @default(cuid())
+  telegramId   BigInt   @unique @map("telegram_id")
+  username     String?
+  firstName    String   @map("first_name")
+  lastName     String?  @map("last_name")
+  languageCode String?  @map("language_code")
+  role         UserRole @default(USER)
+
+  // زبان انتخابی داخل ربات
+  locale       String?
+
+  orders       Order[]
+
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("telegram_users")
+}
+
+model Order {
+  id        String      @id @default(cuid())
+
+  title     String
+  quantity  Int
+  status    OrderStatus @default(PENDING)
+
+  userId    String   @map("user_id")
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+
+  @@map("orders")
+}
+
+model Shoe {
+  id             Int              @id @default(autoincrement())
+  name           String           @db.VarChar(255)
+  slug           String           @unique @db.VarChar(255)
+  brand          String           @db.VarChar(255)
+  model          String           @db.VarChar(255)
+  category       ProductCategory?
+  gender         ProductGender
+  type           ProductType      @default(SHOE)
+  price          Decimal          @db.Decimal(10, 2)
+  discountPrice  Decimal?         @map("discount_price") @db.Decimal(10, 2)
+  description    String?
+  colors         String?          @db.VarChar(500)
+  imagePath      String           @map("image_path")
+  telegramFileId String           @map("telegram_file_id")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  @@index([brand])
+  @@index([model])
+  @@index([category])
+  @@index([gender])
+  @@index([type])
+  @@index([price])
+  @@index([brand, model])
+  @@index([category, gender])
+  @@index([type, category])
+  @@index([type, gender])
+  @@map("shoes")
+}
+
+enum ProductCategory {
+  SNEAKER @map("sneaker")
+  LOAFER  @map("loafer")
+  FORMAL  @map("formal")
+  BOOT    @map("boot")
+  SANDAL  @map("sandal")
+  SPORT   @map("sport")
+  CLASSIC @map("classic")
+  FLAT    @map("flat")
+  OTHER   @map("other")
+}
+
+enum ProductGender {
+  MALE       @map("male")
+  FEMALE     @map("female")
+  GENDERLESS @map("genderless")
+}
+
+enum ProductType {
+  SHOE    @map("shoe")
+  BELT    @map("belt")
+  BAG     @map("bag")
+  LUGGAGE @map("luggage")
+  GLASSES @map("glasses")
+  WATCH   @map("watch")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  CANCELLED
+}
+
+model TelegramCustomer {
+  id           String   @id
+  telegramId   String   @unique @map("telegram_id")
+  name         String
+  status       String
+  registeredAt DateTime @map("registered_at")
+  updatedAt    DateTime @map("updated_at")
+
+  @@map("telegram_customers")
+}

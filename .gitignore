@@ -1,0 +1,32 @@
+# Dependencies and generated output
+**/node_modules/
+**/dist/
+**/.next/
+**/.vinext/
+**/.wrangler/
+**/.npm-cache/
+**/coverage/
+**/.test-dist/
+
+# Secrets and local environment
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+
+# Runtime data, logs, uploads, and database backups
+**/data/*.sqlite
+**/data/*.sqlite-*
+**/data/*.db
+**/data/backups/
+**/data/logs/
+**/storage/uploads/
+*.log
+*.dump
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+
+# Accidental local scratch files
+Accounting_App/console.log(m.DATABASE_ENGINE))
