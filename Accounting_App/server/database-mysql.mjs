@@ -188,7 +188,27 @@ async function syncDomainTables(client, state) {
   }
 }
 
-async function replaceStateRows(client, state, now) { for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`); await insertStateRows(client, state, now); await syncDomainTables(client, state); }
+async function replaceStateRows(client, state, now) {
+  // Notification delivery is owned by the Telegram worker. A browser can hold
+  // a stale `delivered: false` value after the worker has sent a message, so
+  // preserve the authoritative database value while this transaction locks
+  // and replaces the state rows.
+  const deliveredRows = await client.query(
+    "SELECT id,delivered FROM customer_notifications FOR UPDATE",
+  );
+  const deliveredIds = new Set(deliveredRows.rows.filter((row) => Boolean(row.delivered)).map((row) => String(row.id)));
+  const stateToSave = {
+    ...state,
+    notifications: (state.notifications || []).map((notification) => ({
+      ...notification,
+      delivered: Boolean(notification.delivered) || deliveredIds.has(String(notification.id)),
+    })),
+  };
+
+  for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`);
+  await insertStateRows(client, stateToSave, now);
+  await syncDomainTables(client, stateToSave);
+}
 
 export async function loadState(executor = getPool()) {
   const state = {};
@@ -203,6 +223,11 @@ export async function loadState(executor = getPool()) {
         status: ["pending", "approved", "rejected"].includes(row.status) ? row.status : "pending",
         registeredAt: fromDbDate(row.registered_at),
       }));
+      continue;
+    }
+    if (key === "notifications") {
+      const result = await query(`SELECT payload,delivered FROM ${config.table} ORDER BY position ASC`, [], executor);
+      state[key] = result.rows.map((row) => ({ ...asPayload(row.payload), delivered: Boolean(row.delivered) }));
       continue;
     }
     const result = await query(`SELECT payload FROM ${config.table} ORDER BY position ASC`, [], executor);

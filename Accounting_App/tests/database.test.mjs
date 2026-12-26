@@ -56,6 +56,31 @@ test("saves state transactionally and rejects stale revisions", async () => {
   await assert.rejects(database.saveState(state, 1, 0), (error) => error.code === "STATE_CONFLICT");
 });
 
+test("preserves Telegram delivery when a stale browser state is saved", async () => {
+  const state = emptyState();
+  state.notifications = [{
+    id: "notification-1",
+    telegramId: "123456",
+    channel: "telegram",
+    message: "Invoice created",
+    sentAt: "2026-12-26T19:35:00.000Z",
+    delivered: false,
+  }];
+
+  await database.saveState(state, 1, 0);
+  await database.query("UPDATE customer_notifications SET delivered=TRUE WHERE id=?", ["notification-1"]);
+
+  // Simulate a browser that loaded the state before the Telegram worker sent
+  // the message, then saves an unrelated change with delivered still false.
+  state.settings.storeName = "Updated store";
+  await database.saveState(state, 1, 1);
+
+  const row = (await database.query("SELECT delivered FROM customer_notifications WHERE id=?", ["notification-1"])).rows[0];
+  assert.equal(Boolean(row.delivered), true);
+  const loaded = await database.loadState();
+  assert.equal(loaded.notifications[0].delivered, true);
+});
+
 test("rejects duplicate ids, barcodes and invalid financial values", () => {
   const base = emptyState();
   const duplicateBarcode = { ...base, products: [
