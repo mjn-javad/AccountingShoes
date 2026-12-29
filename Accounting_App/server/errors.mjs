@@ -56,7 +56,7 @@ export function normalizeError(error) {
   if (["57P01", "57P02", "ER_ACCESS_DENIED_ERROR", "ER_BAD_DB_ERROR", "ER_NO_SUCH_TABLE", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EPIPE"].includes(code)) {
     return new AppError("DATABASE_UNAVAILABLE", { statusCode: 503, retryable: true, cause: error });
   }
-  if (Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500) {
+  if (Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 600) {
     return new AppError(error.code || "INVALID_DATA", { statusCode: Number(error.statusCode), message: error.message, cause: error });
   }
   return new AppError("SERVER_ERROR", { statusCode: 500, cause: error });

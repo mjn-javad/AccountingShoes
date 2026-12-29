@@ -31,6 +31,23 @@ npm run db:init
 
 The database layer creates normalized sale tables for invoice items, payments, returns, and dated sale events. It also keeps the application state in MySQL with revision checks and transaction-protected saves.
 
+## AI invoice assistant
+
+The Sales page includes a text assistant that can interpret Persian, Arabic, or English sale descriptions. The external model is called once only to extract customer, code, color, size, quantity, price, payment, and delivery fields. The Node.js backend then resolves the customer and shoes through controlled MySQL queries against the read-only `ai_customers` and `ai_products` views. No full table or database credential is sent to the model. A preview is shown and seller confirmation is required before registration.
+
+Configure the provider only in `Accounting_App/.env`:
+
+```env
+AI_API_KEY=your-server-side-key
+AI_MODEL=gpt-6-luna
+AI_TRANSCRIPTION_MODEL=gapgpt/whisper-1
+AI_BASE_URL=https://api.gapgpt.app/v1
+AI_TIMEOUT_MS=60000
+AI_TRANSCRIPTION_TIMEOUT_MS=60000
+```
+
+The microphone button records a short sale description, sends the audio only to the Node.js backend, and uses `gapgpt/whisper-1` to fill the text box before invoice analysis. Never put the API key in React code. Existing shoes without a code can be updated with the Edit button in the shoe catalogue. Codes may repeat across colors, while each code-and-color pair must be unique.
+
 ## Backups
 
 The app creates a daily MySQL backup in `data/backups/automatic-*.sql`. A manager can also download a manual SQL backup from the app. Keep a copy outside the computer running the store.

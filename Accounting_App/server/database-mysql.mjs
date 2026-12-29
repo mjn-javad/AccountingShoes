@@ -76,8 +76,11 @@ const stateTableSql = [
   `CREATE TABLE IF NOT EXISTS users (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, username VARCHAR(80) NOT NULL UNIQUE, display_name VARCHAR(160) NOT NULL, role VARCHAR(20) NOT NULL, password_hash VARCHAR(300) NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE, must_change_password BOOLEAN NOT NULL DEFAULT TRUE, created_at DATETIME(3) NOT NULL, updated_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS sessions (token_hash CHAR(64) PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, expires_at DATETIME(3) NOT NULL, created_at DATETIME(3) NOT NULL, CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE, INDEX idx_sessions_expires (expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS app_settings (setting_key VARCHAR(80) PRIMARY KEY, setting_value JSON NULL, revision BIGINT NOT NULL DEFAULT 0, updated_at DATETIME(3) NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS products (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, barcode VARCHAR(128), name VARCHAR(255) NOT NULL, category VARCHAR(255), stock DECIMAL(20,3) NOT NULL DEFAULT 0, sell_price DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_products_name (name), UNIQUE KEY uq_products_barcode (barcode)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS products (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, barcode VARCHAR(128), product_code VARCHAR(128), name VARCHAR(255) NOT NULL, category VARCHAR(255), color VARCHAR(160), stock DECIMAL(20,3) NOT NULL DEFAULT 0, sell_price DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_products_name (name), INDEX idx_products_code_color (product_code,color), UNIQUE KEY uq_products_barcode (barcode)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS brands (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, name VARCHAR(255) NOT NULL, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, UNIQUE KEY uq_brands_name (name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS product_images (product_id VARCHAR(160) PRIMARY KEY, mime_type VARCHAR(80) NOT NULL, image_data MEDIUMBLOB NOT NULL, size_bytes INT UNSIGNED NOT NULL, updated_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS customers (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, name VARCHAR(255) NOT NULL, phone VARCHAR(80), debt DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_customers_name (name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS customer_account_payments (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, customer_id VARCHAR(160) NOT NULL, paid_at DATETIME(3) NOT NULL, amount DECIMAL(20,2) NOT NULL, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_account_payments_customer (customer_id,paid_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS suppliers (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, name VARCHAR(255) NOT NULL, phone VARCHAR(80), debt DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS sales (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, sale_date VARCHAR(40) NOT NULL, customer_id VARCHAR(160), customer_name VARCHAR(255), total DECIMAL(20,2) NOT NULL DEFAULT 0, payment VARCHAR(40), status VARCHAR(30) NOT NULL, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_sales_date (sale_date), INDEX idx_sales_customer (customer_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS held_sales (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, held_at VARCHAR(40) NOT NULL, label VARCHAR(255) NOT NULL, total DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -102,11 +105,14 @@ const stateTableSql = [
   `CREATE TABLE IF NOT EXISTS sale_events (id VARCHAR(160) PRIMARY KEY, sale_id VARCHAR(160) NOT NULL, event_type VARCHAR(40) NOT NULL, event_at DATETIME(3) NOT NULL, payload JSON NOT NULL, INDEX idx_sale_events_sale (sale_id, event_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS audit_logs (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NULL, action VARCHAR(80) NOT NULL, entity_type VARCHAR(80), entity_id VARCHAR(160), details JSON NULL, created_at DATETIME(3) NOT NULL, INDEX idx_audit_created (created_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS system_errors (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, request_id VARCHAR(80), code VARCHAR(80) NOT NULL, message VARCHAR(2000) NOT NULL, context JSON NULL, created_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ai_commands (id VARCHAR(80) PRIMARY KEY, user_id BIGINT UNSIGNED NULL, command_text TEXT NOT NULL, status VARCHAR(40) NOT NULL, result_payload JSON NULL, error_message VARCHAR(2000) NULL, created_at DATETIME(3) NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_ai_commands_created (created_at), CONSTRAINT fk_ai_commands_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 export const STATE_CONFIGS = Object.freeze({
-  products: { table: "products", names: ["barcode", "name", "category", "stock", "sell_price"], cols: (item) => [item.barcode || null, item.name || "", item.category || "", Number(item.stock || 0), Number(item.sellPrice || 0)] },
+  products: { table: "products", names: ["barcode", "product_code", "name", "category", "color", "stock", "sell_price"], cols: (item) => [item.barcode || null, item.code || null, item.name || "", item.category || "", item.color || "", Number(item.stock || 0), Number(item.sellPrice || 0)] },
+  brands: { table: "brands", names: ["name"], cols: (item) => [item.name || ""] },
   customers: { table: "customers", names: ["name", "phone", "debt"], cols: (item) => [item.name || "", item.phone || "", Number(item.debt || 0)] },
+  accountPayments: { table: "customer_account_payments", names: ["customer_id", "paid_at", "amount"], cols: (item) => [String(item.customerId || ""), toDbDate(item.paidAt), Number(item.amount || 0)] },
   telegramCustomers: { table: "telegram_customers", names: ["telegram_id", "name", "status", "registered_at"], cols: (item) => [String(item.telegramId || ""), item.name || "", ["pending", "approved", "rejected"].includes(item.status) ? item.status : "pending", toDbDate(item.registeredAt)] },
   suppliers: { table: "suppliers", names: ["name", "phone", "debt"], cols: (item) => [item.name || "", item.phone || "", Number(item.debt || 0)] },
   sales: { table: "sales", names: ["sale_date", "customer_id", "customer_name", "total", "payment", "status"], cols: (item) => [item.date || "", item.customerId == null ? null : String(item.customerId), item.customerName || "", Number(item.total || 0), item.payment || item.paymentStatus || "", item.returned ? "returned" : item.returnRecords?.length ? "partial" : "final"] },
@@ -129,8 +135,9 @@ export const STATE_ARRAY_KEYS = Object.freeze(Object.keys(STATE_CONFIGS));
 function toDbDate(value = new Date()) { const date = value instanceof Date ? value : new Date(value || Date.now()); return Number.isNaN(date.getTime()) ? new Date() : date; }
 function fromDbDate(value) { return value instanceof Date ? value.toISOString() : value ? new Date(value).toISOString() : null; }
 const asPayload = (value) => typeof value === "string" ? JSON.parse(value) : (value || {});
-const normalizeOptionalStateArrays = (state) => ({ ...state, telegramCustomers: Array.isArray(state?.telegramCustomers) ? state.telegramCustomers : [], notifications: Array.isArray(state?.notifications) ? state.notifications : [], reminderCampaigns: Array.isArray(state?.reminderCampaigns) ? state.reminderCampaigns : [] });
+const normalizeOptionalStateArrays = (state) => ({ ...state, brands: Array.isArray(state?.brands) ? state.brands : [], accountPayments: Array.isArray(state?.accountPayments) ? state.accountPayments : [], telegramCustomers: Array.isArray(state?.telegramCustomers) ? state.telegramCustomers : [], notifications: Array.isArray(state?.notifications) ? state.notifications : [], reminderCampaigns: Array.isArray(state?.reminderCampaigns) ? state.reminderCampaigns : [] });
 const isFiniteNonNegative = (value) => Number.isFinite(Number(value)) && Number(value) >= 0;
+const normalizedKey = (value) => String(value || "").trim().toLocaleLowerCase("en-US");
 
 export function validateState(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { ok: false, error: "Invalid state object." };
@@ -138,8 +145,29 @@ export function validateState(input) {
   if (!state.settings || typeof state.settings !== "object" || Array.isArray(state.settings)) return { ok: false, error: "Invalid store settings." };
   for (const key of STATE_ARRAY_KEYS) { if (!Array.isArray(state[key])) return { ok: false, error: `State section ${key} must be an array.` }; const ids = new Set(); for (const item of state[key]) { if (!item || typeof item !== "object" || item.id == null) return { ok: false, error: `State section ${key} contains an item without an id.` }; const itemId = String(item.id).trim(); if (!itemId || ids.has(itemId)) return { ok: false, error: `Duplicate id in state section ${key}.` }; ids.add(itemId); } }
   const barcodes = new Set();
-  for (const product of state.products) { const barcode = String(product.barcode || "").trim(); if (barcode && barcodes.has(barcode)) return { ok: false, error: "Product barcodes must be unique." }; if (barcode) barcodes.add(barcode); if (!String(product.name || "").trim()) return { ok: false, error: "Product name is required." }; if (!isFiniteNonNegative(product.sellPrice ?? 0)) return { ok: false, error: "Product price is invalid." }; }
-  for (const customer of state.customers) { if (!String(customer.name || "").trim() || !isFiniteNonNegative(customer.debt) || !isFiniteNonNegative(customer.totalBuy)) return { ok: false, error: "Customer data is invalid." }; }
+  const codeColors = new Set();
+  for (const product of state.products) {
+    const barcode = String(product.barcode || "").trim();
+    if (barcode && barcodes.has(barcode)) return { ok: false, error: "Product barcodes must be unique." };
+    if (barcode) barcodes.add(barcode);
+    if (!String(product.name || "").trim()) return { ok: false, error: "Product name is required." };
+    if (!isFiniteNonNegative(product.sellPrice ?? 0)) return { ok: false, error: "Product price is invalid." };
+    const code = normalizedKey(product.code);
+    if (code) {
+      const codeColor = `${code}\u0000${normalizedKey(product.color)}`;
+      if (codeColors.has(codeColor)) return { ok: false, error: "A shoe code and color combination must be unique." };
+      codeColors.add(codeColor);
+    }
+  }
+  const brandNames = new Set();
+  for (const brand of state.brands) {
+    const name = normalizedKey(brand.name);
+    if (!name) return { ok: false, error: "Brand name is required." };
+    if (brandNames.has(name)) return { ok: false, error: "Brand names must be unique." };
+    brandNames.add(name);
+  }
+  for (const customer of state.customers) { if (!String(customer.name || "").trim() || !isFiniteNonNegative(customer.debt) || !isFiniteNonNegative(customer.credit ?? 0) || !isFiniteNonNegative(customer.totalBuy)) return { ok: false, error: "Customer data is invalid." }; }
+  for (const payment of state.accountPayments) { if (!payment.customerId || !isFiniteNonNegative(payment.amount) || !isFiniteNonNegative(payment.allocatedAmount) || !isFiniteNonNegative(payment.creditAmount)) return { ok: false, error: "Customer account payment is invalid." }; }
   for (const sale of state.sales) { if (!isFiniteNonNegative(sale.total) || !Array.isArray(sale.items) || sale.items.some((item) => !isFiniteNonNegative(item.qty) || !isFiniteNonNegative(item.price))) return { ok: false, error: "Sale data is invalid." }; if (sale.returnRecords != null && (!Array.isArray(sale.returnRecords) || sale.returnRecords.some((item) => !item || !isFiniteNonNegative(item.qty) || !isFiniteNonNegative(item.amount)))) return { ok: false, error: "Return data is invalid." }; }
   for (const transaction of state.transactions) if (!isFiniteNonNegative(transaction.amount)) return { ok: false, error: "Transaction data is invalid." };
   return { ok: true };
@@ -154,6 +182,30 @@ export async function initializeDatabase() {
     const client = await getPool().getConnection();
     try {
       for (const statement of stateTableSql) await client.query(statement);
+      const [productColumns] = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='products'");
+      const productColumnNames = new Set(productColumns.map((row) => String(row.column_name ?? row.COLUMN_NAME).toLowerCase()));
+      if (!productColumnNames.has("product_code")) await client.query("ALTER TABLE products ADD COLUMN product_code VARCHAR(128) NULL AFTER barcode");
+      if (!productColumnNames.has("color")) await client.query("ALTER TABLE products ADD COLUMN color VARCHAR(160) NULL AFTER category");
+      const [productIndexes] = await client.query("SELECT index_name FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='products'");
+      if (!productIndexes.some((row) => (row.index_name ?? row.INDEX_NAME) === "idx_products_code_color")) await client.query("CREATE INDEX idx_products_code_color ON products(product_code,color)");
+      const [brandMigration] = await client.query("SELECT version FROM schema_migrations WHERE version=3");
+      if (!brandMigration.length) {
+        const brandNames = ["Cristian Louboutin", "Dior", "Dolce Gabbana", "Fendi", "Hermes", "Loro Piana", "Louis Vuitton", "Prada", "Santony", "Valentino", "Zegna", "Aquazzura", "Chanel", "Gucci", "IWC", "Jimmy Choo", "YSL"];
+        const now = new Date();
+        for (const [position, name] of brandNames.entries()) {
+          const id = `brand-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+          await client.query("INSERT IGNORE INTO brands(id,position,name,payload,updated_at) VALUES(?,?,?,?,?)", [id, position, name, JSON.stringify({ id, name }), now]);
+        }
+        await client.query("INSERT INTO schema_migrations(version,applied_at) VALUES(3,NOW())");
+      }
+      await client.query(`CREATE OR REPLACE VIEW ai_customers AS
+        SELECT id,name,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aliases')),'[]') aliases
+        FROM customers`);
+      await client.query(`CREATE OR REPLACE VIEW ai_products AS
+        SELECT id,product_code code,name,
+          COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.brand')),'') brand,
+          color,sell_price,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aliases')),'[]') aliases
+        FROM products`);
       await client.query("INSERT IGNORE INTO app_settings(setting_key,setting_value,revision,updated_at) VALUES('store',NULL,0,NULL)");
       const [users] = await client.query("SELECT COUNT(*) count FROM users");
       if (Number(users[0].count) === 0) { const now = new Date(); await client.query("INSERT INTO users(username,display_name,role,password_hash,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,TRUE,TRUE,?,?)", ["admin", "Store owner", "manager", hashPassword("123456"), now, now]); }
@@ -207,7 +259,23 @@ async function replaceStateRows(client, state, now) {
 
   for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`);
   await insertStateRows(client, stateToSave, now);
+  await client.query("DELETE image FROM product_images image LEFT JOIN products product ON product.id=image.product_id WHERE product.id IS NULL");
   await syncDomainTables(client, stateToSave);
+}
+
+export async function getProductImage(productId) {
+  await initializeDatabase();
+  return (await query("SELECT mime_type,image_data,size_bytes,updated_at FROM product_images WHERE product_id=?", [String(productId)])).rows[0] || null;
+}
+
+export async function saveProductImage(productId, mimeType, imageData) {
+  await initializeDatabase();
+  const now = new Date();
+  await query(
+    "INSERT INTO product_images(product_id,mime_type,image_data,size_bytes,updated_at) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE mime_type=VALUES(mime_type),image_data=VALUES(image_data),size_bytes=VALUES(size_bytes),updated_at=VALUES(updated_at)",
+    [String(productId), String(mimeType), imageData, imageData.length, now],
+  );
+  return { sizeBytes: imageData.length, updatedAt: now.toISOString() };
 }
 
 export async function loadState(executor = getPool()) {
@@ -264,5 +332,5 @@ export async function restoreBackup(source) {
   return { filename: source };
 }
 export async function databaseHealth() { await initializeDatabase(); const info = (await query("SELECT DATABASE() AS database_name,CURRENT_USER() AS username,VERSION() AS version,NOW() AS server_time")).rows[0]; const counts = {}; for (const config of Object.values(STATE_CONFIGS)) counts[config.table] = Number((await query(`SELECT COUNT(*) count FROM ${config.table}`)).rows[0].count); return { ...info, counts, engine: DATABASE_ENGINE }; }
-export async function resetDatabaseForTests() { await initializeDatabase(); await withTransaction(async (client) => { for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`); for (const table of ["sale_items", "sale_payments", "sale_returns", "sale_events", "sessions", "audit_logs", "system_errors", "users"]) await client.query(`DELETE FROM ${table}`); await client.query("UPDATE app_settings SET setting_value=NULL,revision=0,updated_at=NULL WHERE setting_key='store'"); const now = new Date(); await client.query("INSERT INTO users(username,display_name,role,password_hash,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,TRUE,TRUE,?,?)", ["admin", "Store owner", "manager", hashPassword("123456"), now, now]); }); }
+export async function resetDatabaseForTests() { await initializeDatabase(); await withTransaction(async (client) => { for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`); for (const table of ["product_images", "sale_items", "sale_payments", "sale_returns", "sale_events", "sessions", "audit_logs", "system_errors", "ai_commands", "users"]) await client.query(`DELETE FROM ${table}`); await client.query("UPDATE app_settings SET setting_value=NULL,revision=0,updated_at=NULL WHERE setting_key='store'"); const now = new Date(); await client.query("INSERT INTO users(username,display_name,role,password_hash,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,TRUE,TRUE,?,?)", ["admin", "Store owner", "manager", hashPassword("123456"), now, now]); }); }
 export async function closeDatabase() { if (!pool) return; const activePool = pool; pool = null; initializedPromise = null; await activePool.end(); }
