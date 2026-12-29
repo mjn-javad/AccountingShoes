@@ -185,7 +185,9 @@ const empty: StoreData = {
   cashCloses: [],
 };
 const api = (path: string) =>
-  `${typeof window === "undefined" ? "http://127.0.0.1:4545" : `${window.location.protocol}//${window.location.hostname}:4545`}/api${path}`;
+  typeof window !== "undefined" && window.location.protocol === "https:"
+    ? `/api${path}`
+    : `http://${typeof window === "undefined" ? "127.0.0.1" : window.location.hostname}:4545/api${path}`;
 const money = (value: number) =>
   `${Number(value || 0).toLocaleString("en-US")} AED`;
 const iso = () => new Date().toISOString();
