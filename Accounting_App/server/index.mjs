@@ -501,6 +501,10 @@ export function createApiServer() {
         );
       }
 
+      if (url.pathname === "/api/auth/session" && request.method === "GET") {
+        return json(response, 200, { authenticated: Boolean(await currentUser(request)) });
+      }
+
       if (url.pathname === "/api/auth/me" && request.method === "GET") {
         const user = await requireUser(request, response);
         if (user) return json(response, 200, { user });

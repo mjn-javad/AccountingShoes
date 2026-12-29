@@ -316,6 +316,11 @@ function App() {
   const [toast, setToast] = useState("");
   const load = async () => {
     try {
+      const session = await request<{ authenticated: boolean }>("/auth/session");
+      if (!session.authenticated) {
+        setLoggedIn(false);
+        return;
+      }
       const result = await request<{ state: StoreData; revision: number }>(
         "/state",
       );
@@ -1158,7 +1163,7 @@ function AiInvoiceAssistant({
         durationMs: number;
       }>("/ai/audio/transcribe", {
         method: "POST",
-        headers: { "Content-Type": "audio/wav" },
+        headers: { "Content-Type": blob.type || "audio/wav" },
         body: blob,
       });
       setText((current) =>
@@ -1219,7 +1224,7 @@ function AiInvoiceAssistant({
         }
       ).webkitAudioContext;
     if (!navigator.mediaDevices?.getUserMedia || !AudioContextConstructor) {
-      setError("Voice recording is not supported in this browser.");
+      setError("Live recording requires HTTPS. Choose an audio file instead.");
       return;
     }
     try {
@@ -1428,6 +1433,18 @@ function AiInvoiceAssistant({
               ? "Transcribing…"
               : "Speak sale"}
         </button>
+        <label className="secondary">
+          Upload audio
+          <input hidden type="file" accept="audio/*" disabled={busy || recording || transcribing}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              if (file.size > 10000000) return setError("Select audio under 10 MB.");
+              void transcribeRecording(file);
+            }}
+          />
+        </label>
         <button
           className="primary"
           disabled={!text.trim() || busy || recording || transcribing}
