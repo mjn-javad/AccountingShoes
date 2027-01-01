@@ -6,7 +6,7 @@ import { getCustomerInvoices, getStoreCustomer } from "../../store/store.service
 export const registrationModule = new Composer<AppContext>();
 
 registrationModule.command("register", async (ctx) => {
-  await ctx.reply("The store adds customers directly. Open /start and share your chat ID with the store.");
+  await ctx.reply("Open /start in a private chat and tap Connect my phone number.");
 });
 
 const money = (value: number) => `${value.toLocaleString("en-US")} AED`;
@@ -42,10 +42,10 @@ function invoiceText(invoice: Awaited<ReturnType<typeof getCustomerInvoices>>[nu
 }
 
 async function showInvoices(ctx: AppContext) {
-  if (!ctx.from) return;
+  if (!ctx.from || ctx.chat?.type !== "private") return;
   const customer = await getStoreCustomer(ctx.from.id);
   if (!customer) {
-    await ctx.reply("Your chat is not linked yet. Open /start and share your chat ID with the store.");
+    await ctx.reply("Your chat is not linked yet. Open /start and tap Connect my phone number.");
     return;
   }
   if (customer.status !== "approved") {
@@ -74,10 +74,10 @@ async function showInvoices(ctx: AppContext) {
 }
 
 export async function showCustomerStatus(ctx: AppContext) {
-  if (!ctx.from) return;
+  if (!ctx.from || ctx.chat?.type !== "private") return;
   const customer = await getStoreCustomer(ctx.from.id);
   if (!customer) {
-    await ctx.reply("Your chat is not linked yet. Open /start and share your chat ID with the store.");
+    await ctx.reply("Your chat is not linked yet. Open /start and tap Connect my phone number.");
     return;
   }
   const status = customer.status === "approved" ? "approved" : customer.status === "pending" ? "waiting for approval" : "rejected";

@@ -151,6 +151,36 @@ export async function getStoreCustomer(telegramId: number | string): Promise<Sto
   return rows[0] ? normalizeCustomer(rows[0]) : null;
 }
 
+function phoneKey(phone: string | null) {
+  return (phone || "").replace(/[^0-9]/g, "").replace(/^00/, "");
+}
+
+export async function linkStoreCustomer(telegramId: number, phone: string) {
+  const chat = String(telegramId);
+  const key = phoneKey(phone);
+  if (key.length < 7 || key.length > 15) return false;
+  return prisma.$transaction(async (tx) => {
+    // Serialize with the dashboard's saveState transaction.
+    await tx.$queryRaw`SELECT revision FROM app_settings WHERE setting_key = 'store' FOR UPDATE`;
+    const rows = await tx.$queryRaw<Array<{ id: string; phone: string | null; chat: string | null }>>`
+      SELECT id, phone, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.telegramId')) AS chat FROM customers
+    `;
+    const matches = rows.filter((row) => phoneKey(row.phone) === key);
+    const [customer] = matches;
+    if (matches.length !== 1 || !customer) return false;
+    if (customer.chat === chat) return true;
+    if (customer.chat || rows.some((row) => row.chat === chat)) return false;
+    await tx.$executeRaw`
+      UPDATE customers SET payload = JSON_SET(payload, '$.telegramId', ${chat}), updated_at = NOW(3)
+      WHERE id = ${customer.id}
+    `;
+    await tx.$executeRaw`
+      UPDATE app_settings SET revision = revision + 1, updated_at = NOW(3) WHERE setting_key = 'store'
+    `;
+    return true;
+  });
+}
+
 export async function registerStoreCustomer(telegramId: number | string, name: string): Promise<StoreCustomer> {
   await ensureStoreTables();
   const now = new Date();

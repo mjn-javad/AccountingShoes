@@ -1,6 +1,7 @@
 import http from "node:http";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { customerStatementTotals, saleReturnCredits, signedBalance, statementTotalRows } from "../lib/customer-statement.mjs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import {
@@ -41,7 +42,7 @@ const MAX_BODY_BYTES = 25_000_000;
 const MAX_AUDIO_BYTES = 10_000_000;
 const MAX_PRODUCT_IMAGE_BYTES = 200 * 1024;
 const PRODUCT_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const ACCESS_SECONDS = 15 * 60;
+const ACCESS_SECONDS = 8 * 60 * 60;
 const SESSION_SECONDS = 30 * 24 * 60 * 60;
 const PASSWORD_MIN_LENGTH = 8;
 const secureCookie = process.env.HESABYAR_SECURE_COOKIE === "1";
@@ -193,7 +194,7 @@ function createCustomerStatementPdf(customer, sales, accountPayments, products, 
   });
 }
 
-function createSimpleCustomerStatementPdf(customer, sales, accountPayments, products, from, to) {
+export function createSimpleCustomerStatementPdf(customer, sales, accountPayments, products, from, to, totals) {
   return new Promise((resolvePdf, rejectPdf) => {
     const document = new PDFDocument({ size: "A4", layout: "landscape", margin: 28, bufferPages: true });
     const chunks = [];
@@ -211,11 +212,6 @@ function createSimpleCustomerStatementPdf(customer, sales, accountPayments, prod
       return [String(date.getDate()).padStart(2, "0"), String(date.getMonth() + 1).padStart(2, "0"), date.getFullYear()].join("-");
     };
     const productById = new Map((products || []).map((product) => [String(product.id), product]));
-    const returnedTotal = sales.reduce((sum, sale) => sum + (sale.returnRecords || []).reduce((value, entry) => value + Number(entry.amount || 0), 0), 0);
-    const grossPurchases = sales.reduce((sum, sale) => sum + Number(sale.total || 0), 0);
-    const directPayments = sales.reduce((sum, sale) => sum + (sale.payments || []).filter((payment) => payment.method !== "account" && payment.method !== "credit").reduce((value, payment) => value + Number(payment.amount || 0), 0), 0);
-    const accountPaid = accountPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-    const balance = Math.max(0, Number(customer.debt || 0) - Number(customer.credit || 0));
     const left = 28;
     const tableWidth = document.page.width - 56;
     const columns = [["code shoe", 72], ["color", 70], ["size", 44], ["price", 64], ["quantity", 55], ["total", 66], ["paid", 100], ["returned", 145], ["delivered to", tableWidth - 616]];
@@ -256,8 +252,8 @@ function createSimpleCustomerStatementPdf(customer, sales, accountPayments, prod
           item.id ? String(entry.saleItemId || "") === String(item.id) : String(entry.productId) === String(item.productId),
         );
         const returnText = itemReturns.length ? itemReturns.map((entry) => {
-          const wasPaid = payments.length > 0 || Number(sale.paid || 0) > 0 || sale.paymentStatus === "paid";
-          return `${dateText(entry.date)}${wasPaid ? ` (-${moneyText(entry.amount)})` : ""}`;
+          const credit = saleReturnCredits(sale).get(entry.id) || 0;
+          return `${dateText(entry.date)}${credit ? ` (-${moneyText(credit)})` : ""}`;
         }).join("; ") : "0";
         const values = [
           product?.code || nameParts[0] || "-",
@@ -301,17 +297,21 @@ function createSimpleCustomerStatementPdf(customer, sales, accountPayments, prod
         y += 22;
       }
     }
-    if (y + 88 > document.page.height - 28) {
+    if (y + 145 > document.page.height - 28) {
       document.addPage();
       y = 42;
     } else {
       y += 14;
     }
-    for (const [label, value] of [["total price", grossPurchases], ["total returned", returnedTotal], ["total paid", directPayments + accountPaid], ["outstanding", balance]]) {
-      document.fontSize(9).fillColor("#20262d").text(label, left, y, { width: 110 });
-      document.fontSize(9).text(moneyText(value), left + 110, y, { width: 110, align: "right" });
+    document.fontSize(10).fillColor("#111111").text("ACCOUNT TOTALS - ALL DATES", left, y);
+    y += 20;
+    for (const [label, value] of statementTotalRows(totals)) {
+      document.fontSize(9).fillColor("#20262d").text(label, left, y, { width: 155 });
+      document.fontSize(9).text(label === "Net balance" ? signedBalance(value, moneyText) : moneyText(value),
+        left + 155, y, { width: 110, align: "right" });
       y += 18;
     }
+    document.fontSize(8).text("+ Customer owes the store / - Store owes the customer", left, y + 3);
     document.end();
   });
 }
@@ -357,8 +357,8 @@ async function currentUser(request) {
     `SELECT u.id,u.username,u.display_name,u.role,u.must_change_password
      FROM sessions s JOIN users u ON u.id=s.user_id
      WHERE s.token_hash=$1 AND s.expires_at>NOW() AND u.active=TRUE
-       AND (s.refresh_hash IS NULL OR s.created_at > NOW() - INTERVAL 15 MINUTE)`,
-    [tokenHash(token)],
+       AND (s.refresh_hash IS NULL OR s.created_at > TIMESTAMPADD(SECOND, ?, NOW()))`,
+    [tokenHash(token), -ACCESS_SECONDS],
   );
   return mapUser(result.rows[0]);
 }
@@ -640,9 +640,14 @@ export function createApiServer() {
         const from = url.searchParams.get("from") || "";
         const to = url.searchParams.get("to") || "";
         const inRange = (value) => { const day = new Date(value).toISOString().slice(0, 10); return (!from || day >= from) && (!to || day <= to); };
-        const sales = state.sales.filter((sale) => (sale.customerId === customer.id || (customer.telegramId && sale.telegramId === customer.telegramId)) && inRange(sale.createdAt || sale.date)).sort((a, b) => new Date(a.createdAt || a.date) - new Date(b.createdAt || b.date));
-        const accountPayments = (state.accountPayments || []).filter((payment) => payment.customerId === customer.id && inRange(payment.paidAt));
-        const pdf = await createSimpleCustomerStatementPdf(customer, sales, accountPayments, state.products, from, to);
+        const allSales = state.sales.filter((sale) => sale.customerId === customer.id ||
+          (!sale.customerId && customer.telegramId && sale.telegramId === customer.telegramId));
+        const allPayments = (state.accountPayments || []).filter((payment) => payment.customerId === customer.id);
+        const sales = allSales.filter((sale) => inRange(sale.createdAt || sale.date))
+          .sort((a, b) => new Date(a.createdAt || a.date) - new Date(b.createdAt || b.date));
+        const accountPayments = allPayments.filter((payment) => inRange(payment.paidAt));
+        const pdf = await createSimpleCustomerStatementPdf(customer, sales, accountPayments, state.products, from, to,
+          customerStatementTotals(allSales, allPayments));
         await audit(user.id, "CUSTOMER_STATEMENT_PDF", "customer", customer.id, { from, to, invoiceCount: sales.length });
         response.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": pdf.length, "Content-Disposition": `attachment; filename="statement-${String(customer.id).replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf"`, "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "cross-origin" });
         response.end(pdf);

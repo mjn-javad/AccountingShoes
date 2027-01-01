@@ -8,7 +8,7 @@ import { setupCommands } from "./bot/setup-commands.js";
 import type { AppContext } from "./types/context.js";
 import { AppError } from "./errors/app-error.js";
 import { prisma } from "./lib/prisma.js";
-import { ensureStoreTables } from "./store/store.service.js";
+import { ensureStoreTables, getStoreCustomer, linkStoreCustomer } from "./store/store.service.js";
 
 const token = process.env.BOT_TOKEN;
 
@@ -46,23 +46,44 @@ const mainKeyboard = new Keyboard()
   .text("👤 My status").text("ℹ️ Help")
   .resized();
 
+const linkKeyboard = new Keyboard().requestContact("Connect my phone number").resized().oneTime();
+
 bot.command("start", async (ctx) => {
-  await ctx.reply(
-    ctx.chat.type === "private" ? `Share this chat ID with the store to connect your invoices: ${ctx.chat.id}` : "Open this bot in a private chat to connect your invoices.",
-    { reply_markup: mainKeyboard },
-  );
+  if (ctx.chat.type !== "private" || !ctx.from) {
+    await ctx.reply("Open this bot in a private chat to connect your invoices.");
+    return;
+  }
+  const linked = await getStoreCustomer(ctx.from.id);
+  await ctx.reply(linked
+    ? "Your Telegram is connected. You can view your invoices below."
+    : "Tap Connect my phone number to link your invoices automatically.",
+  { reply_markup: linked ? mainKeyboard : linkKeyboard });
+});
+
+bot.on("message:contact", async (ctx) => {
+  if (ctx.chat.type !== "private" || !ctx.from) return;
+  const contact = ctx.message.contact;
+  if (contact.user_id !== ctx.from.id) {
+    await ctx.reply("Please use the button to share your own number.", { reply_markup: linkKeyboard });
+    return;
+  }
+  const linked = await linkStoreCustomer(ctx.from.id, contact.phone_number);
+  await ctx.reply(linked
+    ? "Your Telegram is connected. New store messages will appear here."
+    : "We could not link this number. Ask the store to confirm the mobile number on your account, including its country code.",
+  { reply_markup: linked ? mainKeyboard : linkKeyboard });
 });
 
 bot.command("help", async (ctx) => {
   await ctx.reply(
-    "Use My invoices to view your purchases. To link your chat, use /start in a private chat and share the chat ID with the store.",
+    "Use My invoices to view your purchases. To connect your account, use /start in a private chat and tap Connect my phone number.",
     { reply_markup: mainKeyboard },
   );
 });
 
 bot.hears(/^(?:ℹ️ )?Help$/, async (ctx) => {
   await ctx.reply(
-    "Use My invoices to view your purchases. To link your chat, use /start in a private chat and share the chat ID with the store.",
+    "Use My invoices to view your purchases. To connect your account, use /start in a private chat and tap Connect my phone number.",
     { reply_markup: mainKeyboard },
   );
 });

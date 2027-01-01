@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { customerStatementTotals, saleReturnCredits, signedBalance, statementTotalRows } from "../lib/customer-statement.mjs";
 
 type Product = {
   id: string;
@@ -60,6 +61,7 @@ type Payment = {
   note?: string;
 };
 type ReturnEvent = {
+  creditAmount?: number;
   id: string;
   saleItemId?: string;
   productId: string;
@@ -2095,7 +2097,7 @@ function InvoiceLedger({
           : item,
       ),
       notifications: notify(
-        sale.telegramId,
+        sale.customerId ? data.customers.find((customer) => customer.id === sale.customerId)?.telegramId : sale.telegramId,
         `✅ PAYMENT RECEIVED\n\n🧾 Invoice: ${sale.id}\n📅 Paid on: ${dateText(paidAt)}\n💰 Amount settled: ${money(amount)}\n\nThank you. This invoice is now paid in full.`,
       ),
     });
@@ -2129,6 +2131,7 @@ function InvoiceLedger({
       qty: quantity,
       amount,
       date: returnedAt,
+      creditAmount: creditIncrease,
       returnedBy,
       driverDetails: returnedBy === "driver" ? returnDriver : undefined,
     };
@@ -2161,7 +2164,7 @@ function InvoiceLedger({
           : customer,
       ),
       notifications: notify(
-        sale.telegramId,
+        sale.customerId ? data.customers.find((customer) => customer.id === sale.customerId)?.telegramId : sale.telegramId,
         `↩️ ITEM RETURN CONFIRMED\n\n🧾 Invoice: ${sale.id}\n📅 Return date: ${dateText(returnedAt)}\n👟 Item: ${item.name}\n📦 Quantity: ${quantity}\n💰 Return value: ${money(amount)}\n${returnSource}`,
       ),
     });
@@ -2259,7 +2262,7 @@ function InvoiceRow({
       : sale.paid > 0
         ? `${dateText(sale.createdAt || sale.date)} cash`
         : "0";
-    const paidInvoice = payments.length > 0 || sale.paid > 0;
+    const returnCredits = saleReturnCredits(sale);
     return (
       <article className="simple-customer-invoice">
         <header className="simple-invoice-head">
@@ -2305,8 +2308,10 @@ function InvoiceRow({
                 const returnText = itemReturns.length
                   ? itemReturns
                       .map(
-                        (entry) =>
-                          `${dateText(entry.date)}${paidInvoice ? ` (-${money(entry.amount)})` : ""}`,
+                        (entry) => {
+                          const amount = returnCredits.get(entry.id) || 0;
+                          return `${dateText(entry.date)}${amount ? ` (-${money(amount)})` : ""}`;
+                        },
                       )
                       .join(", ")
                   : "0";
@@ -2632,7 +2637,7 @@ function Customers({
   const [toDate, setToDate] = useState("");
   const [accountPayment, setAccountPayment] = useState("");
   const [paymentError, setPaymentError] = useState("");
-  const [editor, setEditor] = useState<{ id?: string; name: string; code: string; phone: string; telegramId: string }>();
+  const [editor, setEditor] = useState<{ id?: string; name: string; code: string; phone: string }>();
   const [customerError, setCustomerError] = useState("");
   const [savingCustomer, setSavingCustomer] = useState(false);
   const customers = data.customers.filter((customer) =>
@@ -2663,19 +2668,8 @@ function Customers({
           payment.customerId === selected.id && inDateRange(payment.paidAt),
       )
     : [];
-  const rangePurchases = invoices.reduce(
-    (sum, sale) => sum + sale.total - saleReturned(sale),
-    0,
-  );
-  const rangePayments =
-    invoices.reduce(
-      (sum, sale) =>
-        sum +
-        (sale.payments || [])
-          .filter((payment) => payment.method !== "account")
-          .reduce((paymentSum, payment) => paymentSum + payment.amount, 0),
-      0,
-    ) + selectedAccountPayments.reduce((sum, payment) => sum + payment.amount, 0);
+  const totals = customerStatementTotals(allInvoices,
+    data.accountPayments.filter((payment) => payment.customerId === selected?.id));
   const cashPaymentHistory = [
     ...invoices.flatMap((sale) =>
       (sale.payments || [])
@@ -2799,7 +2793,7 @@ function Customers({
           </div>
           <button type="button" className="secondary" onClick={() => {
             setCustomerError("");
-            setEditor({ name: "", code: "", phone: "", telegramId: "" });
+            setEditor({ name: "", code: "", phone: "" });
           }}>Add customer</button>
         </div>
         {editor && <form className="stack" onSubmit={async (event) => {
@@ -2808,19 +2802,18 @@ function Customers({
           const name = editor.name.trim();
           const code = editor.code.trim();
           const phone = editor.phone.trim();
-          const telegramId = editor.telegramId.trim();
-          if (!name || !code || !/^\+?[\d ()-]{7,25}$/.test(phone) ||
-              (telegramId && !/^\d{1,16}$/.test(telegramId))) {
-            return setCustomerError("Enter a name, code, valid phone and optional Telegram chat ID.");
+          if (!name || !code || !/^\+[1-9][0-9]{6,14}$/.test(phone.replace(/[ ()-]/g, ""))) {
+            return setCustomerError("Enter a name, code and mobile number with the country code, e.g. +971501234567.");
           }
           if (data.customers.some((customer) => customer.id !== editor.id &&
-            (customer.code?.toLowerCase() === code.toLowerCase() || (telegramId && customer.telegramId === telegramId)))) {
-            return setCustomerError("Customer code or Telegram chat ID is already in use.");
+            customer.code?.toLowerCase() === code.toLowerCase())) {
+            return setCustomerError("Customer code is already in use.");
           }
           const existing = data.customers.find((customer) => customer.id === editor.id);
+          const samePhone = existing?.phone?.replace(/\D/g, "") === phone.replace(/\D/g, "");
           const customer: Customer = {
             ...(existing || { id: makeId(), debt: 0, totalBuy: 0 }),
-            name, code, phone, telegramId: telegramId || undefined,
+            name, code, phone, telegramId: samePhone || !existing?.phone ? existing?.telegramId : undefined,
           };
           setSavingCustomer(true);
           setCustomerError("");
@@ -2838,9 +2831,7 @@ function Customers({
         }}>
           <label>Name<input required maxLength={255} value={editor.name} onChange={(e) => setEditor({ ...editor, name: e.target.value })} /></label>
           <label>Customer code<input required maxLength={64} value={editor.code} onChange={(e) => setEditor({ ...editor, code: e.target.value })} /></label>
-          <label>Mobile phone<input required type="tel" maxLength={25} value={editor.phone} onChange={(e) => setEditor({ ...editor, phone: e.target.value })} /></label>
-          <label>Telegram chat ID (optional)<input inputMode="numeric" maxLength={16} value={editor.telegramId} onChange={(e) => setEditor({ ...editor, telegramId: e.target.value })} /></label>
-          <small>Ask the customer to start the bot and share the chat ID shown there.</small>
+          <label>Mobile phone<input required type="tel" maxLength={25} placeholder="+971501234567" value={editor.phone} onChange={(e) => setEditor({ ...editor, phone: e.target.value })} /></label>
           {customerError && <div className="form-error">{customerError}</div>}
           <button className="primary" disabled={savingCustomer}>Save customer</button>
           <button type="button" className="secondary" disabled={savingCustomer} onClick={() => setEditor(undefined)}>Cancel</button>
@@ -2863,7 +2854,7 @@ function Customers({
             <span className="avatar">{customer.name[0]}</span>
             <span className="customer-main">
               <b>{customer.name}</b>
-              <small>{[customer.code, customer.phone].filter(Boolean).join(" · ")}</small>
+              <small>{[customer.code, customer.phone, customer.telegramId ? "Telegram connected" : "Telegram not connected"].filter(Boolean).join(" · ")}</small>
             </span>
             <strong className={customerBalance(customer) ? "danger" : "good-text"}>
               {money(customerBalance(customer))}
@@ -2893,7 +2884,7 @@ function Customers({
             </div>
             <button type="button" className="secondary" onClick={() => {
               setCustomerError("");
-              setEditor({ id: selected.id, name: selected.name, code: selected.code || "", phone: selected.phone || "", telegramId: selected.telegramId || "" });
+              setEditor({ id: selected.id, name: selected.name, code: selected.code || "", phone: selected.phone || "" });
             }}>Edit customer</button>
           </div>
           <div className="customer-statement-tools">
@@ -2918,11 +2909,14 @@ function Customers({
               Download PDF
             </button>
           </div>
+          <h4>Account totals · All dates</h4>
           <div className="statement-summary">
-            <div><small>Purchases</small><b>{money(rangePurchases)}</b></div>
-            <div><small>Payments</small><b>{money(rangePayments)}</b></div>
-            <div><small>Current balance</small><b>{money(customerBalance(selected))}</b></div>
+            {statementTotalRows(totals).map(([label, amount]) => (
+              <div key={label}><small>{label}</small><b>{label === "Net balance"
+                ? signedBalance(amount, money) : money(amount)}</b></div>
+            ))}
           </div>
+          <small>+ Customer owes the store · − Store owes the customer</small>
           {cashPaymentHistory.length > 0 && (
             <div className="cash-payment-history">
               <div className="simple-section-title">Cash payments</div>
