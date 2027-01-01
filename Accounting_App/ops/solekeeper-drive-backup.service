@@ -1,0 +1,14 @@
+[Unit]
+Description=Encrypt and copy the Solekeeper MySQL backup to Google Drive
+Wants=network-online.target
+After=network-online.target mysql.service mariadb.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/www/accounting-shoes/Accounting_App
+EnvironmentFile=/etc/solekeeper-backup/runtime.env
+ExecStart=/bin/bash /var/www/accounting-shoes/Accounting_App/ops/drive-backup.sh
+UMask=0077
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes

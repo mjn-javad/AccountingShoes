@@ -1,0 +1,11 @@
+[Unit]
+Description=Solekeeper backup at 06:00 and 14:00 Tehran time
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Asia/Tehran
+OnCalendar=*-*-* 14:00:00 Asia/Tehran
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
