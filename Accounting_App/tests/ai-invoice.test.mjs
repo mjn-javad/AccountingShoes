@@ -193,6 +193,7 @@ test("Persian surname matches a Latin customer before missing item fields are re
     {
       id: "customer-1",
       name: "Javad Norouzi",
+      code: "C12",
       telegramId: "123",
       debt: 0,
       totalBuy: 0,
@@ -218,6 +219,10 @@ test("Persian surname matches a Latin customer before missing item fields are re
   assert.equal(draft.extraction.items[0].code, "2006");
   assert.equal(draft.extraction.items[0].color, "Blue");
   assert.equal(draft.extraction.items[0].unitPrice, 320);
+  const byCode = await resolveExtractedInvoice({
+    ...draft.extraction, customerName: "C۱۲", customerNameLatin: "",
+  });
+  assert.equal(byCode.customer.id, "customer-1");
 });
 
 test("confirmed AI draft registers one invoice, debt and Telegram notice", async () => {
@@ -263,6 +268,9 @@ test("confirmed AI draft registers one invoice, debt and Telegram notice", async
     deliveredByDriver: false,
     driverDetails: "",
   };
+  await assert.rejects(createInvoiceFromAiDraft({
+    ...draft, items: [{ ...draft.items[0], quantity: 2 }],
+  }, 1), /separate invoice/);
   const created = await createInvoiceFromAiDraft(draft, 1);
   assert.equal(created.duplicate, false);
   const duplicate = await createInvoiceFromAiDraft(draft, 1);

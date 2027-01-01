@@ -66,11 +66,14 @@ test("customer statement carries the opening balance and serves a dated PDF", as
   const state = emptyState();
   state.customers = [{ id: "c1", name: "Statement test", debt: 250, totalBuy: 550 }];
   state.sales = [
-    { id: "older", customerId: "c1", date: "2026-11-20", items: [], total: 300, paid: 0, returnedTotal: 300,
+    { id: "older", customerId: "c1", date: "2026-11-20", items: [{ id: "old-item", name: "Returned shoe", qty: 1, price: 300 }], total: 300, paid: 0, returnedTotal: 300,
       returnRecords: [{ id: "r1", productId: "old-shoe", productName: "Returned shoe", date: "2026-12-02", qty: 1, amount: 300 }] },
-    { id: "kept", customerId: "c1", date: "2026-12-01", items: [], total: 250, paid: 0 },
+    { id: "kept", customerId: "c1", date: "2026-12-01", items: [{ id: "kept-item", name: "Kept shoe", qty: 1, price: 250 }], total: 250, paid: 0 },
   ];
   state.accountPayments = [{ id: "p1", customerId: "c1", paidAt: "2026-12-03", amount: 300, allocatedAmount: 0, creditAmount: 0 }];
+  const invalid = structuredClone(state);
+  invalid.sales[1].items[0].qty = 2;
+  assert.equal((await jsonRequest("/api/state", "PUT", { state: invalid, expectedRevision: 0 }, cookie)).status, 400);
   const saved = await jsonRequest("/api/state", "PUT", { state, expectedRevision: 0 }, cookie);
   assert.equal(saved.status, 200, await saved.clone().text());
   const path = "/api/customers/c1/statement";

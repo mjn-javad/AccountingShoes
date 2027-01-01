@@ -221,7 +221,8 @@ export async function initializeDatabase() {
         await client.query("INSERT INTO schema_migrations(version,applied_at) VALUES(3,NOW())");
       }
       await client.query(`CREATE OR REPLACE VIEW ai_customers AS
-        SELECT id,name,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aliases')),'[]') aliases
+        SELECT id,name,NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.code')), 'null') AS customer_code,
+          COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aliases')),'[]') aliases
         FROM customers`);
       await client.query(`CREATE OR REPLACE VIEW ai_products AS
         SELECT id,product_code code,name,
@@ -349,9 +350,32 @@ export async function loadState(executor = getPool()) {
 }
 export function hasStoreData(state) { return Boolean(Number(state.databaseMeta?.revision || 0) > 0 || STATE_ARRAY_KEYS.some((key) => state[key]?.length > 0)); }
 
-export async function saveState(input, userId, expectedRevision = null) {
+export async function saveState(input, userId, expectedRevision = null, { requireSinglePair = false } = {}) {
   const state = normalizeOptionalStateArrays(input); const validation = validateState(state); if (!validation.ok) throw Object.assign(new Error(validation.error), { code: "INVALID_STATE", statusCode: 400 });
-  return withTransaction(async (client) => { const metadata = (await client.query("SELECT revision FROM app_settings WHERE setting_key='store' FOR UPDATE")).rows[0]; const currentRevision = Number(metadata?.revision || 0); if (expectedRevision != null && Number(expectedRevision) !== currentRevision) throw Object.assign(new Error("State revision conflict."), { code: "STATE_CONFLICT", statusCode: 409 }); const now = new Date(); await replaceStateRows(client, state, now); const revision = currentRevision + 1; await client.query("UPDATE app_settings SET setting_value=?,revision=?,updated_at=? WHERE setting_key='store'", [JSON.stringify(state.settings), revision, now]); await client.query("INSERT INTO audit_logs(user_id,action,entity_type,details,created_at) VALUES(?,?,?,?,?)", [userId || null, "STATE_SYNC", "database", JSON.stringify({ counts: Object.fromEntries(STATE_ARRAY_KEYS.map((key) => [key, state[key].length])) }), now]); return { revision, savedAt: now.toISOString() }; });
+  return withTransaction(async (client) => {
+    const metadata = (await client.query("SELECT revision FROM app_settings WHERE setting_key='store' FOR UPDATE")).rows[0];
+    const currentRevision = Number(metadata?.revision || 0);
+    if (expectedRevision != null && Number(expectedRevision) !== currentRevision)
+      throw Object.assign(new Error("State revision conflict."), { code: "STATE_CONFLICT", statusCode: 409 });
+    if (requireSinglePair) {
+      const exceptions = state.sales.filter((sale) => sale.items?.length !== 1 || Number(sale.items[0]?.qty) !== 1);
+      for (let i = 0; i < exceptions.length; i += 250) {
+        const ids = exceptions.slice(i, i + 250).map((sale) => String(sale.id));
+        const existing = await client.query(`SELECT id FROM sales WHERE id IN (${ids.map(() => "?").join(",")})`, ids);
+        if (existing.rows.length !== ids.length)
+          throw Object.assign(new Error("New invoices must contain exactly one pair."), { code: "INVALID_STATE", statusCode: 400 });
+      }
+    }
+    const now = new Date();
+    await replaceStateRows(client, state, now);
+    const revision = currentRevision + 1;
+    await client.query("UPDATE app_settings SET setting_value=?,revision=?,updated_at=? WHERE setting_key='store'", [JSON.stringify(state.settings), revision, now]);
+    await client.query("INSERT INTO audit_logs(user_id,action,entity_type,details,created_at) VALUES(?,?,?,?,?)", [
+      userId || null, "STATE_SYNC", "database",
+      JSON.stringify({ counts: Object.fromEntries(STATE_ARRAY_KEYS.map((key) => [key, state[key].length])) }), now,
+    ]);
+    return { revision, savedAt: now.toISOString() };
+  });
 }
 
 export async function audit(userId, action, entityType, entityId, details = {}, executor = getPool()) { await query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,details,created_at) VALUES(?,?,?,?,?,?)", [userId || null, action, entityType || null, entityId == null ? null : String(entityId), JSON.stringify(details), new Date()], executor); }

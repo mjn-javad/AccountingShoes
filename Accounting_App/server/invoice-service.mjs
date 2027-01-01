@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { loadState, saveState } from "./database.mjs";
 
-const finitePositive = (value) => Number.isFinite(Number(value)) && Number(value) > 0;
 const finiteNonNegative = (value) => Number.isFinite(Number(value)) && Number(value) >= 0;
 const money = (value) => `${Number(value || 0).toLocaleString("en-US")} AED`;
 const dateText = (value) => new Date(value).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 export async function createInvoiceFromAiDraft(input, userId) {
   if (!input || input.status !== "ready" || !input.customer?.id || !Array.isArray(input.items) || !input.items.length) throw Object.assign(new Error("The AI draft is not ready to register."), { code: "AI_DRAFT_NOT_READY", statusCode: 400 });
+  if (input.items.length !== 1 || Number(input.items[0].quantity) !== 1)
+    throw Object.assign(new Error("Create a separate invoice for each pair."), { code: "INVALID_AI_DRAFT", statusCode: 400 });
   if (input.deliveredByDriver && !String(input.driverDetails || "").trim()) throw Object.assign(new Error("Driver details are required."), { code: "DRIVER_DETAILS_REQUIRED", statusCode: 400 });
   const commandId = String(input.commandId || randomUUID());
 
@@ -21,7 +22,7 @@ export async function createInvoiceFromAiDraft(input, userId) {
       const product = state.products.find((item) => String(item.id) === String(draftItem.productId));
       if (!product) throw Object.assign(new Error(`Shoe ${draftItem.code || draftItem.productId} no longer exists.`), { code: "PRODUCT_NOT_FOUND", statusCode: 404 });
       if (!String(draftItem.size || "").trim()) throw Object.assign(new Error("Shoe size is required."), { code: "SIZE_REQUIRED", statusCode: 400 });
-      if (!finitePositive(draftItem.quantity) || !finiteNonNegative(draftItem.unitPrice)) throw Object.assign(new Error("Invoice quantity or price is invalid."), { code: "INVALID_AI_DRAFT", statusCode: 400 });
+      if (!finiteNonNegative(draftItem.unitPrice)) throw Object.assign(new Error("Invoice price is invalid."), { code: "INVALID_AI_DRAFT", statusCode: 400 });
       if (String(product.code || "").trim().toLowerCase() !== String(draftItem.code || "").trim().toLowerCase() || String(product.color || "").trim().toLowerCase() !== String(draftItem.color || "").trim().toLowerCase()) throw Object.assign(new Error("The selected shoe code or color changed. Analyze the command again."), { code: "PRODUCT_MISMATCH", statusCode: 409 });
       return { id: randomUUID(), productId: String(product.id), name: `${product.code} · ${product.brand} · ${product.color} · Size ${String(draftItem.size).trim()}`, size: String(draftItem.size).trim(), qty: Number(draftItem.quantity), price: Number(draftItem.unitPrice) };
     });

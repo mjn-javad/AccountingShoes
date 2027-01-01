@@ -192,6 +192,10 @@ const api = (path: string) =>
 const money = (value: number) =>
   `${Number(value || 0).toLocaleString("en-US")} AED`;
 const iso = () => new Date().toISOString();
+const shortInvoiceDate = (value: string) => {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10).split("-").reverse().join("-") : "—";
+};
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const dateText = (value: string) => {
   const date = new Date(value);
@@ -1023,9 +1027,7 @@ function AiInvoiceAssistant({
         headers: { "Content-Type": blob.type || "audio/wav" },
         body: blob,
       });
-      setText((current) =>
-        current.trim() ? `${current.trim()} ${result.text}` : result.text,
-      );
+      setText(result.text);
       setVoiceInfo(
         `Voice converted to text in ${(result.durationMs / 1000).toFixed(1)}s. Review it, then analyze the sale.`,
       );
@@ -1142,6 +1144,11 @@ function AiInvoiceAssistant({
         method: "POST",
         body: JSON.stringify({ text }),
       });
+      const extractedItems = result.draft.extraction.items;
+      if (extractedItems.length > 1 || extractedItems.some((item) => item.quantity !== 1)) {
+        setError("Each invoice is for one pair. Edit the description to include only one pair, then analyze it again.");
+        return;
+      }
       setCommandId(result.commandId);
       setDraft(result.draft);
       setNeedsRecheck(false);
@@ -1273,12 +1280,12 @@ function AiInvoiceAssistant({
       <textarea
         value={text}
         onChange={(event) => setText(event.target.value)}
-        placeholder="Example: Mr Hosseini took shoe 2006, blue, size 42. Final price was 320 AED."
+        placeholder="Example: Customer code C12 took shoe 2006, blue, size 42, for 320 AED."
         rows={3}
       />
       <div className="ai-actions">
         <button
-          className={`voice-button ${recording ? "recording" : ""}`}
+          className={`primary voice-button ${recording ? "recording" : ""}`}
           disabled={transcribing || busy}
           onClick={recording ? stopRecording : startRecording}
           type="button"
@@ -1303,7 +1310,7 @@ function AiInvoiceAssistant({
           />
         </label>
         <button
-          className="primary"
+          className="primary analyze-button"
           disabled={!text.trim() || busy || recording || transcribing}
           onClick={analyze}
         >
@@ -1477,22 +1484,6 @@ function AiInvoiceAssistant({
                         value={item.size}
                         onChange={(event) =>
                           updateItem(index, { size: event.target.value })
-                        }
-                      />
-                    </label>
-                    <label className="ai-field">
-                      <span>Quantity</span>
-                      <input
-                        min="1"
-                        type="number"
-                        value={item.quantity}
-                        onChange={(event) =>
-                          updateItem(index, {
-                            quantity: Math.max(
-                              1,
-                              Number(event.target.value) || 1,
-                            ),
-                          })
                         }
                       />
                     </label>
@@ -1704,31 +1695,17 @@ function Sales({
       (item) => item.id === productId,
     );
     const shoeSize = size.trim();
-    if (!product || !shoeSize) return;
-    const existing = items.find(
-      (item) => item.productId === product.id && item.size === shoeSize,
-    );
-    const nextQty = (existing?.qty || 0) + 1;
-    const unitPrice = Number(price) || product.sellPrice;
-    setItems(
-      existing
-        ? items.map((item) =>
-            item.id === existing.id
-              ? { ...item, qty: nextQty, price: unitPrice }
-              : item,
-          )
-        : [
-            ...items,
-            {
-              id: makeId(),
-              productId: product.id,
-              name: `${product.code || "No code"} · ${product.brand} · ${product.color} · Size ${shoeSize}`,
-              size: shoeSize,
-              qty: 1,
-              price: unitPrice,
-            },
-          ],
-    );
+    if (!product || !shoeSize || items.length) return;
+    const unitPrice = price.trim() ? Number(price) : product.sellPrice;
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) return;
+    setItems([{
+      id: makeId(),
+      productId: product.id,
+      name: `${product.code || "No code"} · ${product.brand} · ${product.color} · Size ${shoeSize}`,
+      size: shoeSize,
+      qty: 1,
+      price: unitPrice,
+    }]);
     setSize("");
     setPrice("");
     setProductId("");
@@ -1756,7 +1733,7 @@ function Sales({
     const customer = data.customers.find(
       (item) => item.id === customerId,
     );
-    if (!items.length || !customer) return;
+    if (items.length !== 1 || items[0].qty !== 1 || !customer) return;
     const createdAt = iso();
     const sale: Sale = {
       id: makeId(),
@@ -1889,16 +1866,16 @@ function Sales({
             <button
               className="secondary"
               onClick={addItem}
-              disabled={!productId}
+              disabled={!productId || !size.trim() || items.length > 0}
             >
-              Add item
+              Add shoe
             </button>
           </div>
           <div className="sale-lines">
             {items.map((item, index) => (
               <div key={item.id || `${item.productId}-${index}`}>
                 <span>
-                  {item.name} × {item.qty}
+                  {item.name}
                 </span>
                 <b>{money(item.price * item.qty)}</b>
                 <button
@@ -1913,7 +1890,7 @@ function Sales({
               </div>
             ))}
             {!items.length && (
-              <Empty text="Add one or more shoes to the invoice." />
+              <Empty text="Choose one pair for this invoice." />
             )}
           </div>
         </div>
@@ -2052,10 +2029,8 @@ function InvoiceLedger({
           : entry.productId === item.productId,
       )
       .reduce((sum, entry) => sum + entry.qty, 0);
-    const quantity = Math.min(
-      item.qty - alreadyReturned,
-      Number(returnDrafts[key]) || 0,
-    );
+    const remaining = item.qty - alreadyReturned;
+    const quantity = remaining === 1 ? 1 : Math.min(remaining, Number(returnDrafts[key]) || 0);
     const returnedBy = returnModes[key] || "customer";
     const returnDriver = (returnDriverDetails[key] || "").trim();
     if (!Number.isInteger(quantity) || quantity <= 0 || (returnedBy === "driver" && !returnDriver)) return;
@@ -2118,7 +2093,6 @@ function InvoiceLedger({
         <InvoiceRow
           key={sale.id}
           sale={sale}
-          products={data.products}
           returnDrafts={returnDrafts}
           returnModes={returnModes}
           returnDriverDetails={returnDriverDetails}
@@ -2140,7 +2114,6 @@ function InvoiceLedger({
 
 function InvoiceRow({
   sale,
-  products,
   returnDrafts,
   returnModes,
   returnDriverDetails,
@@ -2150,7 +2123,6 @@ function InvoiceRow({
   onReturn,
 }: {
   sale: Sale;
-  products: Product[];
   returnDrafts: Record<string, string>;
   returnModes: Record<string, "customer" | "driver">;
   returnDriverDetails: Record<string, string>;
@@ -2161,13 +2133,6 @@ function InvoiceRow({
 }) {
   const [returnOpen, setReturnOpen] = useState(false);
   const returns = sale.returnRecords || [];
-  const returnedQuantity = returns.reduce((sum, entry) => sum + entry.qty, 0);
-  const soldQuantity = sale.items.reduce((sum, item) => sum + item.qty, 0);
-  const returnStatus = !returnedQuantity
-    ? "No returns"
-    : returnedQuantity >= soldQuantity
-      ? "Fully returned"
-      : "Partially returned";
   const remainingForItem = (item: SaleItem) => {
     const returned = returns
       .filter((entry) =>
@@ -2182,71 +2147,22 @@ function InvoiceRow({
     (item) => remainingForItem(item).remaining > 0,
   );
     return (
-      <details className="simple-customer-invoice">
-        <summary className="simple-invoice-head">
-          <span>
-            <b>Invoice #{sale.id.slice(-8)}</b>
-            <small>{dateText(sale.createdAt || sale.date)}</small>
-          </span>
-          <span className="invoice-statuses">
-            <b>{money(sale.total - saleReturned(sale))}</b>
-            {returnedQuantity > 0 && (
-              <span className="status-badge returned">{returnStatus}</span>
-            )}
-          </span>
-        </summary>
-        <div className="simple-invoice-scroll">
-          <table className="simple-invoice-table">
-            <thead>
-              <tr>
-                <th>Code shoe</th>
-                <th>Color</th>
-                <th>Size</th>
-                <th>Price</th>
-                <th>Quantity</th>
-                <th>Total</th>
-                <th>Returned</th>
-                <th>Delivered to</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sale.items.map((item) => {
-                const product = products.find(
-                  (entry) => entry.id === item.productId,
-                );
-                const parts = item.name.split(/\s*[\u00b7|]\s*/);
-                const itemReturns = returns.filter((entry) =>
-                  item.id
-                    ? entry.saleItemId === item.id
-                    : entry.productId === item.productId,
-                );
-                const returnText = itemReturns.length
-                  ? itemReturns
-                      .map((entry) => dateText(entry.date))
-                      .join(", ")
-                  : "0";
-                return (
-                  <tr key={item.id || item.productId}>
-                    <td>{product?.code || parts[0] || "-"}</td>
-                    <td>{product?.color || parts[2] || "-"}</td>
-                    <td>{item.size || item.name.match(/Size\s+([^\u00b7|]+)/i)?.[1]?.trim() || "-"}</td>
-                    <td>{money(item.price)}</td>
-                    <td>{item.qty}</td>
-                    <td>{money(item.price * item.qty)}</td>
-                    <td className={itemReturns.length ? "negative-value" : ""}>
-                      {returnText}
-                    </td>
-                    <td>
-                      {sale.deliveredByDriver
-                        ? `driver-${sale.driverDetails || ""}`
-                        : "you"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+      <article className="simple-customer-invoice" aria-label={`Invoice ${sale.id}`}>
+        {sale.items.map((item, index) => (
+          <div className="customer-invoice-line" key={item.id || index}>
+            <time dateTime={sale.createdAt || sale.date}>{shortInvoiceDate(sale.createdAt || sale.date)}</time>
+            <span>{item.name}{item.qty > 1 ? ` × ${item.qty}` : ""}</span>
+            <strong>{money(item.price * item.qty)}</strong>
+          </div>
+        ))}
+        {returns.map((entry) => (
+          <div className="customer-invoice-line returned-line" key={entry.id}>
+            <time dateTime={entry.date}>{shortInvoiceDate(entry.date)}</time>
+            <span>Returned: {entry.productName}{entry.qty > 1 ? ` × ${entry.qty}` : ""}</span>
+            <strong>{money(-entry.amount)}</strong>
+          </div>
+        ))}
+        {sale.deliveredByDriver && sale.driverDetails && <small className="invoice-delivery">Driver: {sale.driverDetails}</small>}
         <div className="invoice-action-bar compact-actions">
           {hasReturnableItems && (
             <button
@@ -2269,14 +2185,14 @@ function InvoiceRow({
                 <div className="return-control" key={itemKey}>
                   <small>{item.name} · {remaining} available to return</small>
                   <div className="return-fields">
-                    <input
+                    {remaining > 1 && <input
                       type="number"
                       min="1"
                       max={remaining}
                       placeholder="Qty"
                       value={returnDrafts[key] || ""}
                       onChange={(event) => onReturnDraft(key, event.target.value)}
-                    />
+                    />}
                     <select
                       value={mode}
                       onChange={(event) =>
@@ -2311,7 +2227,7 @@ function InvoiceRow({
             })}
           </div>
         )}
-      </details>
+      </article>
     );
 }
 
@@ -2424,16 +2340,12 @@ function Customers({
     }
   };
   return (
-    <div className="customer-ledger">
+    <div className={`customer-ledger${selected ? " has-selection" : ""}`}>
       <section className="panel customer-list">
         <div className="panel-head">
           <div>
             <h3>Customers</h3>
           </div>
-          <button type="button" className="secondary" onClick={() => {
-            setCustomerError("");
-            setEditor({ name: "", code: "", phone: "" });
-          }}>Add customer</button>
         </div>
         {editor && <form className="stack" onSubmit={async (event) => {
           event.preventDefault();
@@ -2468,7 +2380,7 @@ function Customers({
             setSavingCustomer(false);
           }
         }}>
-          <label>Name<input required maxLength={255} value={editor.name} onChange={(e) => setEditor({ ...editor, name: e.target.value })} /></label>
+          <label>Name<input autoFocus required maxLength={255} value={editor.name} onChange={(e) => setEditor({ ...editor, name: e.target.value })} /></label>
           <label>Customer code<input required maxLength={64} value={editor.code} onChange={(e) => setEditor({ ...editor, code: e.target.value })} /></label>
           <label>Mobile phone<input required type="tel" maxLength={25} placeholder="+971501234567" value={editor.phone} onChange={(e) => setEditor({ ...editor, phone: e.target.value })} /></label>
           {customerError && <div className="form-error">{customerError}</div>}
@@ -2623,12 +2535,12 @@ function Customers({
           )}
         </section>
       )}
-      {!selected && (
-        <section className="panel customer-invoice-placeholder">
-          <span>🧾</span>
-          <h3>Select a customer</h3>
-        </section>
-      )}
+      <div className="customer-footer">
+        <button type="button" className="primary" onClick={() => {
+          setCustomerError("");
+          setEditor({ name: "", code: "", phone: "" });
+        }}>Add customer</button>
+      </div>
     </div>
   );
 }

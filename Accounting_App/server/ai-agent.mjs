@@ -69,6 +69,8 @@ export async function runAiDatabaseQuery(input) {
 const instructions = `You extract structured sale fields for a shoe store. The seller may speak Persian, Arabic, or English.
 Do not search a database, do not invent IDs, and do not explain your answer.
 Extract customerName and every sold item. Sellers normally identify shoes by code and color and may omit the product name.
+Invoices allow one pair. If multiple pairs were stated, preserve the items and exact quantities so the app can ask the seller to split the sale.
+If the seller specifies a customer code instead of a name, copy the exact code into customerName. Keep it distinct from the shoe code.
 Also return customerNameLatin as a Latin transliteration of the customer name. For example, «نوروزی» becomes "Norouzi" and «جواد نوروزی» becomes "Javad Norouzi".
 Size belongs to the sale item and is mandatory. Quantity defaults to 1. Payment defaults to unpaid.
 Use unitPrice=-1 when price is not stated. Use an empty string for any missing text field.
@@ -242,6 +244,14 @@ async function resolveCustomer(customerName, customerNameLatin = "") {
     ),
   ];
   let ambiguous = null;
+  if (searchNames[0]) {
+    const code = searchNames[0].replace(/[۰-۹٠-٩]/g, (digit) => String(digit.charCodeAt(0) % 16));
+    const exact = await query("SELECT id,name FROM ai_customers WHERE customer_code=$1 LIMIT 2", [code]);
+    if (exact.rows.length === 1) {
+      const customer = exact.rows[0];
+      return { status: "ready", value: { id: String(customer.id), name: customer.name } };
+    }
+  }
   for (const searchName of searchNames) {
     const normalized = normalizeText(searchName);
     const prefix = normalized.replace(/\s/g, "").slice(0, 3);

@@ -454,7 +454,7 @@ export function createApiServer() {
             };
           }
         }
-        const saved = await saveState(next, user.id, input.expectedRevision);
+        const saved = await saveState(next, user.id, input.expectedRevision, { requireSinglePair: true });
         return json(response, 200, { ok: true, ...saved });
       }
 

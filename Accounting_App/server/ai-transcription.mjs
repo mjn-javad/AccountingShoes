@@ -24,10 +24,11 @@ function createTranscriptionForm(audioBytes, mimeType, model) {
   const form = new FormData();
   form.append("model", model);
   form.append("language", "fa");
+  form.append("temperature", "0");
   form.append("response_format", "json");
   form.append(
     "prompt",
-    "گفت‌وگوی فروشگاه کفش؛ نام مشتری، کد کفش، رنگ، سایز، تعداد، قیمت به درهم، پرداخت و راننده را دقیق بنویس.",
+    "فروش کفش به فارسی. واژه‌های احتمالی: نوروزی، کد کفش، سایز، درهم، راننده. فقط آنچه در صوت شنیده می‌شود را بنویس و نام یا عدد حدس نزن.",
   );
   form.append(
     "file",
