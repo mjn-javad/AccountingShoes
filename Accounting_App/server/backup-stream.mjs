@@ -14,8 +14,9 @@ const dump = spawn(process.env.BACKUP_DUMP || "mysqldump", [
   "--host", db.hostname || "127.0.0.1",
   "--port", db.port || "3306",
   "--user", decodeURIComponent(db.username),
-  "--single-transaction", "--quick", "--hex-blob", "--routines", "--triggers",
-  "--databases", decodeURIComponent(db.pathname.slice(1)),
+  "--single-transaction", "--quick", "--hex-blob", "--skip-triggers",
+  "--", decodeURIComponent(db.pathname.slice(1)),
+  "sales", "sale_items", "sale_payments", "sale_returns", "sale_events",
 ], {
   env: { ...process.env, MYSQL_PWD: decodeURIComponent(db.password) },
   stdio: ["ignore", "inherit", "inherit"],

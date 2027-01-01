@@ -1,5 +1,5 @@
 [Unit]
-Description=Encrypt and copy the Solekeeper MySQL backup to Google Drive
+Description=Encrypt and copy the Solekeeper invoice backup to Google Drive
 Wants=network-online.target
 After=network-online.target mysql.service mariadb.service
 

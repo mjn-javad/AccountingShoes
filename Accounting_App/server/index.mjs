@@ -7,7 +7,6 @@ import { resolve } from "node:path";
 import {
   audit,
   closeDatabase,
-  createAutomaticBackup,
   createBackup,
   databaseHealth,
   hasStoreData,
@@ -941,16 +940,6 @@ export async function startApiServer(port = DEFAULT_PORT) {
 
 async function main() {
   await initializeDatabase();
-  try {
-    const backup = await createAutomaticBackup();
-    if (backup.created)
-      console.log(`Automatic MySQL backup: ${backup.filename}`);
-  } catch (error) {
-    await logError(error, { source: "automatic-backup" });
-    console.error(
-      "هشدار: پشتیبان خودکار ساخته نشد؛ برنامه همچنان اجرا می‌شود.",
-    );
-  }
   const server = await startApiServer();
   let stopping = false;
   const shutdown = async (exitCode = 0) => {
