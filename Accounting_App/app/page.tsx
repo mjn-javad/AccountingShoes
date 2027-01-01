@@ -1986,249 +1986,177 @@ function Sales({
   );
 }
 
-function InvoiceLedger({
-  data,
-  save,
-  sales,
-}: {
+type InvoiceAction =
+  | { saleId: string; kind: "payment" }
+  | { saleId: string; kind: "return"; itemIndex: number; quantity: string; by: "customer" | "driver"; driver: string };
+
+function InvoiceLedger({ data, save, sales }: {
   data: StoreData;
-  save: (data: StoreData) => void;
+  save: (data: StoreData) => Promise<boolean>;
   sales: Sale[];
 }) {
-  const [returnDrafts, setReturnDrafts] = useState<Record<string, string>>({});
-  const [returnModes, setReturnModes] = useState<
-    Record<string, "customer" | "driver">
-  >({});
-  const [returnDriverDetails, setReturnDriverDetails] = useState<
-    Record<string, string>
-  >({});
-  const notify = (
-    telegramId: string | undefined,
-    message: string,
-  ): Notification[] =>
-    telegramId
-      ? [
-          {
-            id: makeId(),
-            telegramId,
-            channel: "telegram",
-            message,
-            sentAt: iso(),
-            delivered: false,
-          },
-          ...data.notifications,
-        ]
-      : data.notifications;
-  const returnItem = (sale: Sale, item: SaleItem) => {
-    const itemKey = item.id || item.productId;
-    const key = `${sale.id}:${itemKey}`;
-    const alreadyReturned = (sale.returnRecords || [])
-      .filter((entry) =>
-        entry.saleItemId
-          ? entry.saleItemId === item.id
-          : entry.productId === item.productId,
-      )
-      .reduce((sum, entry) => sum + entry.qty, 0);
-    const remaining = item.qty - alreadyReturned;
-    const quantity = remaining === 1 ? 1 : Math.min(remaining, Number(returnDrafts[key]) || 0);
-    const returnedBy = returnModes[key] || "customer";
-    const returnDriver = (returnDriverDetails[key] || "").trim();
-    if (!Number.isInteger(quantity) || quantity <= 0 || (returnedBy === "driver" && !returnDriver)) return;
-    const returnedAt = iso();
-    const amount = quantity * item.price;
-    const debtReduction = Math.min(saleBalance(sale), amount);
-    const creditIncrease = Math.max(0, amount - debtReduction);
-    const entry: ReturnEvent = {
-      id: makeId(),
-      saleItemId: item.id,
-      productId: item.productId,
-      productName: item.name,
-      qty: quantity,
-      amount,
-      date: returnedAt,
-      creditAmount: creditIncrease,
-      returnedBy,
-      driverDetails: returnedBy === "driver" ? returnDriver : undefined,
-    };
-    const returnedTotal = saleReturned(sale) + amount;
-    const nextSale: Sale = {
-      ...sale,
-      returnedTotal,
-      returnRecords: [...(sale.returnRecords || []), entry],
-      paymentStatus:
-        Math.max(0, sale.total - returnedTotal - sale.paid) === 0
-          ? "paid"
-          : "unpaid",
-    };
-    const returnSource =
-      returnedBy === "driver"
-        ? `🚚 Returned through driver: ${returnDriver}`
-        : "🤝 Returned by you at the store";
-    save({
-      ...data,
-      sales: data.sales.map((itemSale) =>
-        itemSale.id === sale.id ? nextSale : itemSale,
-      ),
-      customers: data.customers.map((customer) =>
-        customer.id === sale.customerId
-          ? {
-              ...customer,
-              debt: Math.max(0, customer.debt - debtReduction),
-              credit: Number(customer.credit || 0) + creditIncrease,
-            }
-          : customer,
-      ),
-      notifications: notify(
-        sale.customerId ? data.customers.find((customer) => customer.id === sale.customerId)?.telegramId : sale.telegramId,
-        `↩️ ITEM RETURN CONFIRMED\n\n🧾 Invoice: ${sale.id}\n📅 Return date: ${dateText(returnedAt)}\n👟 Item: ${item.name}\n📦 Quantity: ${quantity}\n💰 Return value: ${money(amount)}\n${returnSource}`,
-      ),
-    });
-    setReturnDrafts({ ...returnDrafts, [key]: "" });
+  const [action, setAction] = useState<InvoiceAction>();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const balanceOf = (sale: Sale) => Math.round(saleBalance(sale) * 100) / 100;
+  const quantityLeft = (sale: Sale, item: SaleItem) => item.qty - (sale.returnRecords || [])
+    .filter((entry) => entry.saleItemId ? entry.saleItemId === item.id : entry.productId === item.productId)
+    .reduce((sum, entry) => sum + entry.qty, 0);
+
+  const saveInvoice = async (sale: Sale, updated: Sale, debtReduction: number, creditIncrease: number, message: string) => {
+    const customer = data.customers.find((entry) => sale.customerId
+      ? entry.id === sale.customerId : !!sale.telegramId && entry.telegramId === sale.telegramId);
+    const notification: Notification | null = customer?.telegramId ? {
+      id: makeId(), telegramId: customer.telegramId, channel: "telegram",
+      message, sentAt: iso(), delivered: false,
+    } : null;
+    setBusy(true);
+    setActionError("");
+    try {
+      if (await save({
+        ...data,
+        sales: data.sales.map((entry) => entry.id === sale.id ? updated : entry),
+        customers: data.customers.map((entry) => entry.id === customer?.id ? {
+          ...entry,
+          debt: Math.max(0, Math.round((entry.debt - debtReduction) * 100) / 100),
+          credit: Math.round((Number(entry.credit || 0) + creditIncrease) * 100) / 100,
+        } : entry),
+        notifications: notification ? [notification, ...data.notifications] : data.notifications,
+      })) setAction(undefined);
+      else setActionError("Could not save this change. Refresh and check the invoice before trying again.");
+    } finally {
+      setBusy(false);
+    }
   };
-  if (!sales.length)
-    return <Empty text="No invoices found for this customer or search." />;
+
+  const pay = (sale: Sale) => {
+    const amount = balanceOf(sale);
+    if (!amount || busy) return;
+    const paidAt = iso();
+    const earlier = sale.payments?.length ? sale.payments : sale.paid > 0 ? [{
+      id: `${sale.id}:prior-payment`, amount: sale.paid, method: "cash", paidAt: sale.createdAt || sale.date,
+    }] : [];
+    void saveInvoice(sale, {
+      ...sale, paid: Math.round((sale.paid + amount) * 100) / 100, paymentStatus: "paid",
+      payments: [...earlier, { id: makeId(), amount, method: "cash", paidAt }],
+    }, amount, 0, `✅ PAYMENT RECEIVED\n\n🧾 Invoice: ${sale.id}\n📅 ${dateText(paidAt)}\n💰 ${money(amount)}`);
+  };
+
+  const recordReturn = (sale: Sale, draft: Extract<InvoiceAction, { kind: "return" }>) => {
+    const item = sale.items[draft.itemIndex];
+    if (!item || busy || (sale.paid > 0 && balanceOf(sale) === 0)) return;
+    const remaining = quantityLeft(sale, item);
+    const qty = remaining === 1 ? 1 : Number(draft.quantity);
+    const driver = draft.driver.trim();
+    if (!Number.isInteger(qty) || qty < 1 || qty > remaining || (draft.by === "driver" && !driver)) {
+      setActionError("Enter a valid quantity and any required driver details.");
+      return;
+    }
+    const date = iso();
+    const amount = Math.round(qty * item.price * 100) / 100;
+    const debtReduction = Math.min(balanceOf(sale), amount);
+    const creditIncrease = Math.round((amount - debtReduction) * 100) / 100;
+    const returnedTotal = Math.round((saleReturned(sale) + amount) * 100) / 100;
+    const entry: ReturnEvent = {
+      id: makeId(), saleItemId: item.id, productId: item.productId, productName: item.name,
+      qty, amount, date, creditAmount: creditIncrease, returnedBy: draft.by,
+      driverDetails: draft.by === "driver" ? driver : undefined,
+    };
+    void saveInvoice(sale, {
+      ...sale, returnedTotal, returnRecords: [...(sale.returnRecords || []), entry],
+      paymentStatus: sale.paid > 0 && Math.round((sale.total - returnedTotal - sale.paid) * 100) <= 0
+        ? "paid" : sale.paid > 0 ? "partial" : "unpaid",
+    }, debtReduction, creditIncrease,
+      `↩️ ITEM RETURN CONFIRMED\n\n🧾 Invoice: ${sale.id}\n📅 ${dateText(date)}\n👟 ${item.name} × ${qty}\n💰 ${money(amount)}\n${draft.by === "driver" ? `Driver: ${driver}` : "Returned by customer"}`);
+  };
+
+  const openAction = (next?: InvoiceAction) => {
+    setActionError("");
+    setAction(next);
+  };
+  if (!sales.length) return <Empty text="No invoices found." />;
   return (
-    <div className="invoice-ledger-list">
-      {sales.map((sale) => (
-        <InvoiceRow
-          key={sale.id}
-          sale={sale}
-          returnDrafts={returnDrafts}
-          returnModes={returnModes}
-          returnDriverDetails={returnDriverDetails}
-          onReturnDraft={(key, value) =>
-            setReturnDrafts({ ...returnDrafts, [key]: value })
-          }
-          onReturnMode={(key, value) =>
-            setReturnModes({ ...returnModes, [key]: value })
-          }
-          onReturnDriverDetails={(key, value) =>
-            setReturnDriverDetails({ ...returnDriverDetails, [key]: value })
-          }
-          onReturn={(item) => returnItem(sale, item)}
-        />
-      ))}
+    <div className="customer-invoice-table-scroll">
+      {actionError && <p role="alert" className="form-error">{actionError}</p>}
+      <table className="customer-invoice-table">
+        <caption className="invoice-table-caption">Customer invoices</caption>
+        <thead><tr>
+          <th scope="col">Date</th><th scope="col">Item</th><th scope="col">Amount</th>
+          <th scope="col">Payment</th><th scope="col">Return</th>
+        </tr></thead>
+        <tbody>
+          {sales.map((sale) => {
+            const returns = sale.returnRecords || [];
+            const returnedAmount = saleReturned(sale);
+            const returned = returns.length > 0 || returnedAmount > 0;
+            const due = balanceOf(sale);
+            const settled = sale.paid > 0 && due === 0;
+            const paidAt = (sale.payments || []).map((payment) => payment.paidAt)
+              .filter((date) => Number.isFinite(Date.parse(date))).sort().at(-1);
+            const active = action?.saleId === sale.id ? action : undefined;
+            const remaining = sale.items.map((item, index) => ({ item, index, qty: quantityLeft(sale, item) }))
+              .filter((entry) => entry.qty > 0);
+            const chosen = active?.kind === "return" ? remaining.find((entry) => entry.index === active.itemIndex) : undefined;
+            return (
+              <tr key={sale.id} className={returned ? "invoice-returned" : settled ? "invoice-paid" : "invoice-pending"}>
+                <td className="invoice-table-date"><time dateTime={sale.createdAt || sale.date}>{shortInvoiceDate(sale.createdAt || sale.date)}</time></td>
+                <td>
+                  {sale.items.map((item, index) => <span className="invoice-cell-line" key={item.id || index}>
+                    {item.name}{item.qty > 1 ? ` × ${item.qty}` : ""}
+                  </span>)}
+                  <small className="invoice-cell-line" title={sale.id}>#{sale.id.slice(-8)}</small>
+                  {sale.deliveredByDriver && <small className="invoice-cell-line">Driver: {sale.driverDetails || "—"}</small>}
+                </td>
+                <td className="invoice-table-money"><strong>{money(sale.total)}</strong>
+                  {returnedAmount > 0 && <small className="invoice-cell-line">Net {money(sale.total - returnedAmount)}</small>}
+                </td>
+                <td>
+                  {settled ? (paidAt ? <time dateTime={paidAt}>{shortInvoiceDate(paidAt)}</time> : "Paid · Date unavailable")
+                    : due > 0 && (active?.kind === "payment" ? (
+                      <div className="invoice-inline-action">
+                        <small>New payment: {money(due)}</small>
+                        <button className="primary" disabled={busy} onClick={() => pay(sale)}>Confirm payment</button>
+                        <button className="secondary" disabled={busy} onClick={() => openAction()}>Cancel</button>
+                      </div>
+                    ) : <button className="secondary" disabled={busy} onClick={() => openAction({ saleId: sale.id, kind: "payment" })}>Pay</button>)}
+                  {!settled && due === 0 && "—"}
+                </td>
+                <td>
+                  {returns.map((entry) => <small className="invoice-cell-line" key={entry.id}>
+                    {sale.items.length > 1 && `${entry.productName} · `}
+                    <time dateTime={entry.date}>{shortInvoiceDate(entry.date)}</time> · {money(-entry.amount)}
+                    {entry.returnedBy === "driver" && entry.driverDetails && ` · Driver: ${entry.driverDetails}`}
+                  </small>)}
+                  {returned && !returns.length && <small className="invoice-cell-line">Returned · Date unavailable</small>}
+                  {!settled && remaining.length > 0 && (active?.kind === "return" && chosen ? (
+                    <div className="invoice-inline-action">
+                      {remaining.length > 1 && <select aria-label="Item to return" value={active.itemIndex} disabled={busy}
+                        onChange={(event) => setAction({ ...active, itemIndex: Number(event.target.value), quantity: "1" })}>
+                        {remaining.map(({ item, index }) => <option value={index} key={index}>{item.name}</option>)}
+                      </select>}
+                      {chosen.qty > 1 && <input aria-label="Return quantity" type="number" min="1" max={chosen.qty}
+                        value={active.quantity} disabled={busy} onChange={(event) => setAction({ ...active, quantity: event.target.value })} />}
+                      <select aria-label="Return method" value={active.by} disabled={busy}
+                        onChange={(event) => setAction({ ...active, by: event.target.value === "driver" ? "driver" : "customer" })}>
+                        <option value="customer">Customer</option><option value="driver">Driver</option>
+                      </select>
+                      {active.by === "driver" && <input aria-label="Driver details" placeholder="Driver name / phone"
+                        value={active.driver} disabled={busy} onChange={(event) => setAction({ ...active, driver: event.target.value })} />}
+                      <button className="danger-button" disabled={busy} onClick={() => recordReturn(sale, active)}>Confirm return</button>
+                      <button className="secondary" disabled={busy} onClick={() => openAction()}>Cancel</button>
+                    </div>
+                  ) : <button className="secondary" disabled={busy} onClick={() => openAction({
+                    saleId: sale.id, kind: "return", itemIndex: remaining[0].index, quantity: "1", by: "customer", driver: "",
+                  })}>Return</button>)}
+                  {(settled || !remaining.length) && !returned && "—"}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
-}
-
-function InvoiceRow({
-  sale,
-  returnDrafts,
-  returnModes,
-  returnDriverDetails,
-  onReturnDraft,
-  onReturnMode,
-  onReturnDriverDetails,
-  onReturn,
-}: {
-  sale: Sale;
-  returnDrafts: Record<string, string>;
-  returnModes: Record<string, "customer" | "driver">;
-  returnDriverDetails: Record<string, string>;
-  onReturnDraft: (key: string, value: string) => void;
-  onReturnMode: (key: string, value: "customer" | "driver") => void;
-  onReturnDriverDetails: (key: string, value: string) => void;
-  onReturn: (item: SaleItem) => void;
-}) {
-  const [returnOpen, setReturnOpen] = useState(false);
-  const returns = sale.returnRecords || [];
-  const remainingForItem = (item: SaleItem) => {
-    const returned = returns
-      .filter((entry) =>
-        entry.saleItemId
-          ? entry.saleItemId === item.id
-          : entry.productId === item.productId,
-      )
-      .reduce((sum, entry) => sum + entry.qty, 0);
-    return { returned, remaining: Math.max(0, item.qty - returned) };
-  };
-  const hasReturnableItems = sale.items.some(
-    (item) => remainingForItem(item).remaining > 0,
-  );
-    return (
-      <article className="simple-customer-invoice" aria-label={`Invoice ${sale.id}`}>
-        {sale.items.map((item, index) => (
-          <div className="customer-invoice-line" key={item.id || index}>
-            <time dateTime={sale.createdAt || sale.date}>{shortInvoiceDate(sale.createdAt || sale.date)}</time>
-            <span>{item.name}{item.qty > 1 ? ` × ${item.qty}` : ""}</span>
-            <strong>{money(item.price * item.qty)}</strong>
-          </div>
-        ))}
-        {returns.map((entry) => (
-          <div className="customer-invoice-line returned-line" key={entry.id}>
-            <time dateTime={entry.date}>{shortInvoiceDate(entry.date)}</time>
-            <span>Returned: {entry.productName}{entry.qty > 1 ? ` × ${entry.qty}` : ""}</span>
-            <strong>{money(-entry.amount)}</strong>
-          </div>
-        ))}
-        {sale.deliveredByDriver && sale.driverDetails && <small className="invoice-delivery">Driver: {sale.driverDetails}</small>}
-        <div className="invoice-action-bar compact-actions">
-          {hasReturnableItems && (
-            <button
-              className="secondary"
-              type="button"
-              onClick={() => setReturnOpen((open) => !open)}
-            >
-              {returnOpen ? "Close return" : "Return an item"}
-            </button>
-          )}
-        </div>
-        {returnOpen && hasReturnableItems && (
-          <div className="invoice-return-panel compact-return-panel">
-            {sale.items.map((item) => {
-              const itemKey = item.id || item.productId;
-              const key = `${sale.id}:${itemKey}`;
-              const remaining = remainingForItem(item).remaining;
-              const mode = returnModes[key] || "customer";
-              return remaining > 0 ? (
-                <div className="return-control" key={itemKey}>
-                  <small>{item.name} · {remaining} available to return</small>
-                  <div className="return-fields">
-                    {remaining > 1 && <input
-                      type="number"
-                      min="1"
-                      max={remaining}
-                      placeholder="Qty"
-                      value={returnDrafts[key] || ""}
-                      onChange={(event) => onReturnDraft(key, event.target.value)}
-                    />}
-                    <select
-                      value={mode}
-                      onChange={(event) =>
-                        onReturnMode(
-                          key,
-                          event.target.value as "customer" | "driver",
-                        )
-                      }
-                    >
-                      <option value="customer">Returned by customer</option>
-                      <option value="driver">Returned by driver</option>
-                    </select>
-                    {mode === "driver" && (
-                      <input
-                        placeholder="Driver name / phone / details"
-                        value={returnDriverDetails[key] || ""}
-                        onChange={(event) =>
-                          onReturnDriverDetails(key, event.target.value)
-                        }
-                      />
-                    )}
-                    <button
-                      className="danger-button"
-                      type="button"
-                      onClick={() => onReturn(item)}
-                    >
-                      Confirm return
-                    </button>
-                  </div>
-                </div>
-              ) : null;
-            })}
-          </div>
-        )}
-      </article>
-    );
 }
 
 function Customers({
@@ -2499,6 +2427,7 @@ function Customers({
             </form>
           )}
           <InvoiceLedger
+            key={selected.id}
             data={data}
             save={save}
             sales={visibleInvoices}

@@ -743,6 +743,40 @@ select:focus {
 .customer-footer .primary {
   min-width: 160px;
 }
+.customer-invoice-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.customer-invoice-table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 610px;
+  font-size: 13px;
+}
+.customer-invoice-table th, .customer-invoice-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+.customer-invoice-table th { background: #e8edf0; }
+.customer-invoice-table tbody tr:last-child td { border-bottom: 0; }
+.customer-invoice-table .invoice-pending td { background: #f4f5f6; }
+.customer-invoice-table .invoice-paid td { background: #e7f5ed; }
+.customer-invoice-table .invoice-returned td { background: #fcecf1; }
+.invoice-table-date, .invoice-table-money { white-space: nowrap; }
+.invoice-cell-line { display: block; overflow-wrap: anywhere; }
+.invoice-cell-line + .invoice-cell-line { margin-top: 4px; }
+.invoice-inline-action { display: grid; gap: 6px; min-width: 128px; }
+.customer-invoice-table button { padding: 7px 10px; font-size: 12px; }
+.invoice-table-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .customer-invoice-line {
   display: grid;
   grid-template-columns: minmax(75px, auto) minmax(0, 1fr) auto;
