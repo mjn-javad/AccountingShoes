@@ -2213,7 +2213,9 @@ function Customers({
   const selected = data.customers.find((customer) => customer.id === selectedId);
   const accountPanel = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (selectedId) accountPanel.current?.scrollIntoView({ block: "start" });
+    if (selectedId && window.matchMedia("(max-width: 700px)").matches) {
+      accountPanel.current?.scrollIntoView({ block: "start" });
+    }
   }, [selectedId]);
   const allInvoices = selected
     ? data.sales.filter(
@@ -2340,7 +2342,7 @@ function Customers({
   };
   return (
     <div className={`customer-ledger${selected ? " has-selection" : ""}`}>
-      <section className="panel customer-list" hidden={Boolean(selected && !editor)}>
+      <section className={`panel customer-list${selected && !editor ? " collapse-on-mobile" : ""}`}>
         <div className="panel-head">
           <div>
             <h3>Customers</h3>
@@ -2425,7 +2427,7 @@ function Customers({
         <section className="panel customer-account-panel" ref={accountPanel}>
           <div className="panel-head">
             <div>
-              <button type="button" className="secondary" disabled={savingPayment} onClick={() => {
+              <button type="button" className="secondary customer-back-mobile" disabled={savingPayment} onClick={() => {
                 setSelectedId("");
                 setEditor(undefined);
                 setPaymentOpen(false);
@@ -2543,12 +2545,14 @@ function Customers({
           )}
         </section>
       )}
-      <div className="customer-footer">
-        <button type="button" className="primary" onClick={() => {
-          setCustomerError("");
-          setEditor({ name: "", code: "", phone: "" });
-        }}>Add customer</button>
-      </div>
+      {!selected && (
+        <div className="customer-footer">
+          <button type="button" className="primary" onClick={() => {
+            setCustomerError("");
+            setEditor({ name: "", code: "", phone: "" });
+          }}>Add customer</button>
+        </div>
+      )}
     </div>
   );
 }
