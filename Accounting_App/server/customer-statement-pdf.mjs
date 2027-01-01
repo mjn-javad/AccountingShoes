@@ -4,6 +4,8 @@ import PDFDocument from "pdfkit";
 const money = (amount) => `${amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} AED`;
 const signed = (amount) => amount > 0 ? `+${money(amount)}` : money(amount);
 const formatDate = (day) => day.split("-").reverse().join("-");
+const itemLabel = (item = {}) =>
+  `Code ${item.code || "-"}  /  Color ${item.color || "-"}  /  Size ${item.size || "-"}`;
 
 export function createStatementPdf(statement, from, to) {
   return new Promise((resolve, reject) => {
@@ -48,10 +50,10 @@ export function createStatementPdf(statement, from, to) {
     };
     for (const event of statement.activity) {
       if (event.kind === "sale") {
-        for (const item of event.items) append(event.day, `${item.name} x ${item.qty}`, Math.round(item.price * item.qty * 100));
+        for (const item of event.items) append(event.day, `${itemLabel(item)}${item.qty > 1 ? ` x ${item.qty}` : ""}`, Math.round(item.price * item.qty * 100));
         if (!event.items.length) append(event.day, "Goods taken", event.amount);
       } else if (event.kind === "return") {
-        append(event.day, `Returned: ${event.description}${event.qty ? ` x ${event.qty}` : ""}`, -event.amount);
+        append(event.day, `Returned: ${event.item ? itemLabel(event.item) : "Item"}${event.qty > 1 ? ` x ${event.qty}` : ""}`, -event.amount);
       } else {
         append(event.day, "Payment received", -event.amount);
       }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildCustomerDays, readCustomerJournal } from "../server/customer-journal.mjs";
+import { invoiceItemFields, planAccountPayment } from "../lib/invoice-account.mjs";
 
 const state = {
   customers: [{ id: "customer" }, { id: "other" }],
@@ -46,4 +47,28 @@ test("a dated summary looks up only the opening and closing cumulative rows", as
   assert.equal(calls.length, 2);
   assert.ok(calls.every(({ sql }) => sql.includes("ORDER BY day DESC LIMIT 1")));
   assert.deepEqual(result, { opening: 80, goods: 250, payments: 300, balance: 30, activity: [] });
+});
+
+test("account payment settles oldest invoices and holds the remainder before the next one", () => {
+  const sales = [
+    { id: "newer", date: "2026-12-03", total: 100, paid: 0 },
+    { id: "oldest", date: "2026-12-01", total: 300, paid: 0 },
+    { id: "middle", date: "2026-12-02", total: 250, paid: 0 },
+  ];
+  assert.deepEqual(planAccountPayment(sales, 350, 100, "2026-12-04T12:00:00Z"), {
+    allocations: [{ invoiceId: "oldest", amount: 300 }],
+    allocatedAmount: 300,
+    unusedCredit: 150,
+  });
+  assert.deepEqual(planAccountPayment(sales, 400, 0, "2026-12-01T12:00:00Z"), {
+    allocations: [{ invoiceId: "oldest", amount: 300 }],
+    allocatedAmount: 300,
+    unusedCredit: 100,
+  });
+});
+
+test("invoice details prefer the item snapshot and can recover size on older sales", () => {
+  assert.deepEqual(invoiceItemFields({ name: "2006 · Brand · Blue · Size 42" }, { code: "changed", color: "Red" }), {
+    code: "2006", color: "Blue", size: "42",
+  });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { invoiceItemFields, planAccountPayment } from "../lib/invoice-account.mjs";
 
 type Product = {
   id: string;
@@ -48,6 +49,8 @@ type SaleItem = {
   id?: string;
   productId: string;
   name: string;
+  code?: string;
+  color?: string;
   size?: string;
   qty: number;
   price: number;
@@ -1702,6 +1705,8 @@ function Sales({
       id: makeId(),
       productId: product.id,
       name: `${product.code || "No code"} · ${product.brand} · ${product.color} · Size ${shoeSize}`,
+      code: product.code,
+      color: product.color,
       size: shoeSize,
       qty: 1,
       price: unitPrice,
@@ -1990,10 +1995,14 @@ type InvoiceAction =
   | { saleId: string; kind: "payment" }
   | { saleId: string; kind: "return"; itemIndex: number; quantity: string; by: "customer" | "driver"; driver: string };
 
-function InvoiceLedger({ data, save, sales }: {
+type InvoiceActivity =
+  | { kind: "sale"; id: string; date: string; sale: Sale }
+  | { kind: "payment"; id: string; date: string; amount: number; appliedTo: string[] };
+
+function InvoiceLedger({ data, save, activity }: {
   data: StoreData;
   save: (data: StoreData) => Promise<boolean>;
-  sales: Sale[];
+  activity: InvoiceActivity[];
 }) {
   const [action, setAction] = useState<InvoiceAction>();
   const [busy, setBusy] = useState(false);
@@ -2074,18 +2083,33 @@ function InvoiceLedger({ data, save, sales }: {
     setActionError("");
     setAction(next);
   };
-  if (!sales.length) return <Empty text="No invoices found." />;
+  if (!activity.length) return <Empty text="No invoices or payments found." />;
+  const products = new Map(data.products.map((product) => [product.id, product]));
   return (
     <div className="customer-invoice-table-scroll">
       {actionError && <p role="alert" className="form-error">{actionError}</p>}
       <table className="customer-invoice-table">
-        <caption className="invoice-table-caption">Customer invoices</caption>
+        <caption className="invoice-table-caption">Customer invoices and payments</caption>
         <thead><tr>
-          <th scope="col">Date</th><th scope="col">Item</th><th scope="col">Amount</th>
+          <th scope="col">Date</th><th scope="col">Code</th><th scope="col">Color</th>
+          <th scope="col">Size</th><th scope="col">Amount</th>
           <th scope="col">Payment</th><th scope="col">Return</th>
         </tr></thead>
         <tbody>
-          {sales.map((sale) => {
+          {activity.map((row) => {
+            if (row.kind === "payment") return (
+              <tr key={row.id} className="invoice-paid invoice-receipt">
+                <td className="invoice-table-date"><time dateTime={row.date}>{shortInvoiceDate(row.date)}</time></td>
+                <td colSpan={3}><b>Payment received</b>
+                  {!!row.appliedTo.length && <small className="invoice-cell-line">
+                    Applied to {row.appliedTo.map((id) => `#${id.slice(-8)}`).join(", ")}
+                  </small>}
+                </td>
+                <td className="invoice-table-money"><strong>{money(-row.amount)}</strong></td>
+                <td>Received</td><td>—</td>
+              </tr>
+            );
+            const { sale } = row;
             const returns = sale.returnRecords || [];
             const returnedAmount = saleReturned(sale);
             const returned = returns.length > 0 || returnedAmount > 0;
@@ -2097,20 +2121,23 @@ function InvoiceLedger({ data, save, sales }: {
             const remaining = sale.items.map((item, index) => ({ item, index, qty: quantityLeft(sale, item) }))
               .filter((entry) => entry.qty > 0);
             const chosen = active?.kind === "return" ? remaining.find((entry) => entry.index === active.itemIndex) : undefined;
+            const fields = sale.items.map((item) => invoiceItemFields(item, products.get(item.productId)));
             return (
-              <tr key={sale.id} className={returned ? "invoice-returned" : settled ? "invoice-paid" : "invoice-pending"}>
+              <tr key={row.id} className={returned ? "invoice-returned" : settled ? "invoice-paid" : "invoice-pending"}>
                 <td className="invoice-table-date"><time dateTime={sale.createdAt || sale.date}>{shortInvoiceDate(sale.createdAt || sale.date)}</time></td>
-                <td>
-                  {sale.items.map((item, index) => <span className="invoice-cell-line" key={item.id || index}>
-                    {item.name}{item.qty > 1 ? ` × ${item.qty}` : ""}
+                <td data-column="Code">
+                  {fields.map((field, index) => <span className="invoice-cell-line" key={index}>
+                    {field.code || "—"}{sale.items[index].qty > 1 ? ` × ${sale.items[index].qty}` : ""}
                   </span>)}
                   <small className="invoice-cell-line" title={sale.id}>#{sale.id.slice(-8)}</small>
                   {sale.deliveredByDriver && <small className="invoice-cell-line">Driver: {sale.driverDetails || "—"}</small>}
                 </td>
-                <td className="invoice-table-money"><strong>{money(sale.total)}</strong>
+                <td data-column="Color">{fields.map((field, index) => <span className="invoice-cell-line" key={index}>{field.color || "—"}</span>)}</td>
+                <td data-column="Size">{fields.map((field, index) => <span className="invoice-cell-line" key={index}>{field.size || "—"}</span>)}</td>
+                <td data-column="Amount" className="invoice-table-money"><strong>{money(sale.total)}</strong>
                   {returnedAmount > 0 && <small className="invoice-cell-line">Net {money(sale.total - returnedAmount)}</small>}
                 </td>
-                <td>
+                <td data-column="Payment">
                   {settled ? (paidAt ? <time dateTime={paidAt}>{shortInvoiceDate(paidAt)}</time> : "Paid · Date unavailable")
                     : due > 0 && (active?.kind === "payment" ? (
                       <div className="invoice-inline-action">
@@ -2121,9 +2148,8 @@ function InvoiceLedger({ data, save, sales }: {
                     ) : <button className="secondary" disabled={busy} onClick={() => openAction({ saleId: sale.id, kind: "payment" })}>Pay</button>)}
                   {!settled && due === 0 && "—"}
                 </td>
-                <td>
+                <td data-column="Return">
                   {returns.map((entry) => <small className="invoice-cell-line" key={entry.id}>
-                    {sale.items.length > 1 && `${entry.productName} · `}
                     <time dateTime={entry.date}>{shortInvoiceDate(entry.date)}</time> · {money(-entry.amount)}
                     {entry.returnedBy === "driver" && entry.driverDetails && ` · Driver: ${entry.driverDetails}`}
                   </small>)}
@@ -2132,7 +2158,9 @@ function InvoiceLedger({ data, save, sales }: {
                     <div className="invoice-inline-action">
                       {remaining.length > 1 && <select aria-label="Item to return" value={active.itemIndex} disabled={busy}
                         onChange={(event) => setAction({ ...active, itemIndex: Number(event.target.value), quantity: "1" })}>
-                        {remaining.map(({ item, index }) => <option value={index} key={index}>{item.name}</option>)}
+                        {remaining.map(({ index }) => <option value={index} key={index}>
+                          {[fields[index].code, fields[index].color, fields[index].size].filter(Boolean).join(" · ") || `Item ${index + 1}`}
+                        </option>)}
                       </select>}
                       {chosen.qty > 1 && <input aria-label="Return quantity" type="number" min="1" max={chosen.qty}
                         value={active.quantity} disabled={busy} onChange={(event) => setAction({ ...active, quantity: event.target.value })} />}
@@ -2183,6 +2211,10 @@ function Customers({
     [customer.name, customer.code].some((value) => value?.toLowerCase().includes(customerQuery.trim().toLowerCase())),
   );
   const selected = data.customers.find((customer) => customer.id === selectedId);
+  const accountPanel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (selectedId) accountPanel.current?.scrollIntoView({ block: "start" });
+  }, [selectedId]);
   const allInvoices = selected
     ? data.sales.filter(
         (sale) =>
@@ -2195,12 +2227,26 @@ function Customers({
       )
     : [];
   const inDateRange = (value: string) => {
+    if (!Number.isFinite(Date.parse(value))) return false;
     const day = new Date(value).toISOString().slice(0, 10);
     return (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
   };
-  const invoices = allInvoices.filter((sale) =>
-    inDateRange(sale.createdAt || sale.date),
-  );
+  const accountActivity: InvoiceActivity[] = [
+    ...allInvoices.map((sale): InvoiceActivity => ({
+      kind: "sale", id: `sale:${sale.id}`, date: sale.createdAt || sale.date, sale,
+    })),
+    ...allInvoices.flatMap((sale) => (sale.payments || [])
+      .filter((payment) => payment.amount > 0 && !["account", "credit"].includes(payment.method))
+      .map((payment): InvoiceActivity => ({
+        kind: "payment", id: `direct:${sale.id}:${payment.id}`, date: payment.paidAt, amount: payment.amount, appliedTo: [sale.id],
+      }))),
+    ...data.accountPayments.filter((payment) => payment.customerId === selected?.id)
+      .map((payment): InvoiceActivity => ({
+        kind: "payment", id: `account:${payment.id}`, date: payment.paidAt, amount: payment.amount,
+        appliedTo: (payment.allocations || []).map((allocation) => allocation.invoiceId),
+      })),
+  ].filter((entry) => inDateRange(entry.date))
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.id.localeCompare(b.id));
   const invalidRange = Boolean(fromDate && toDate && fromDate > toDate);
   type AccountTotals = { opening: number; goods: number; payments: number; balance: number };
   const reportKey = JSON.stringify([selectedId, fromDate, toDate]);
@@ -2221,13 +2267,13 @@ function Customers({
     });
     return () => controller.abort();
   }, [selectedId, invalidRange, fromDate, toDate, data, reportKey]);
-  const invoicesPerPage = 5;
+  const invoicesPerPage = 10;
   const invoicePageCount = Math.max(
     1,
-    Math.ceil(invoices.length / invoicesPerPage),
+    Math.ceil(accountActivity.length / invoicesPerPage),
   );
   const activeInvoicePage = Math.min(invoicePage, invoicePageCount);
-  const visibleInvoices = invoices.slice(
+  const visibleActivity = accountActivity.slice(
     (activeInvoicePage - 1) * invoicesPerPage,
     activeInvoicePage * invoicesPerPage,
   );
@@ -2240,9 +2286,15 @@ function Customers({
     }
     const now = iso();
     const paidAt = paymentDate === now.slice(0, 10) ? now : new Date(paymentDate).toISOString();
+    const oldCredit = Number(selected.credit || 0);
+    // A past receipt can only use the money on that receipt. Today's receipt
+    // can also bring forward already available, unapplied account credit.
+    const carry = paymentDate === now.slice(0, 10) ? oldCredit : 0;
+    const plan = planAccountPayment(allInvoices, amount, carry, paidAt);
+    const newCredit = Math.round((oldCredit - carry + plan.unusedCredit) * 100) / 100;
     const payment: AccountPayment = {
       id: makeId(), customerId: selected.id, amount, paidAt,
-      allocatedAmount: 0, creditAmount: 0, allocations: [],
+      allocatedAmount: plan.allocatedAmount, creditAmount: newCredit, allocations: plan.allocations,
     };
     const notice: Notification | null = selected.telegramId ? {
       id: makeId(), telegramId: selected.telegramId, channel: "telegram",
@@ -2252,10 +2304,24 @@ function Customers({
     setSavingPayment(true);
     setPaymentError("");
     try {
+      const allocated = new Map(plan.allocations.map(({ invoiceId, amount }) => [invoiceId, amount]));
       const saved = await save({
         ...data,
+        sales: data.sales.map((sale) => {
+          const applied = allocated.get(String(sale.id));
+          if (!applied) return sale;
+          const earlier = sale.payments?.length ? sale.payments : sale.paid > 0 ? [{
+            id: `${sale.id}:prior-payment`, amount: sale.paid, method: "cash", paidAt: sale.createdAt || sale.date,
+          }] : [];
+          return {
+            ...sale, paymentStatus: "paid",
+            paid: Math.round((Number(sale.paid || 0) + applied) * 100) / 100,
+            payments: [...earlier, { id: makeId(), method: "account", amount: applied, paidAt }],
+          };
+        }),
         customers: data.customers.map((customer) => customer.id === selected.id
-          ? { ...customer, credit: Math.round((Number(customer.credit || 0) + amount) * 100) / 100 }
+          ? { ...customer, credit: newCredit,
+              debt: Math.max(0, Math.round((customer.debt - plan.allocatedAmount) * 100) / 100) }
           : customer),
         accountPayments: [payment, ...data.accountPayments],
         notifications: notice ? [notice, ...data.notifications] : data.notifications,
@@ -2263,13 +2329,18 @@ function Customers({
       if (!saved) return setPaymentError("The payment could not be saved.");
       setPaymentOpen(false);
       setAccountPayment("");
+      if (!inDateRange(paidAt)) {
+        setFromDate("");
+        setToDate("");
+      }
+      setInvoicePage(1);
     } finally {
       setSavingPayment(false);
     }
   };
   return (
     <div className={`customer-ledger${selected ? " has-selection" : ""}`}>
-      <section className="panel customer-list">
+      <section className="panel customer-list" hidden={Boolean(selected && !editor)}>
         <div className="panel-head">
           <div>
             <h3>Customers</h3>
@@ -2351,9 +2422,15 @@ function Customers({
         )}
       </section>
       {selected && (
-        <section className="panel">
+        <section className="panel customer-account-panel" ref={accountPanel}>
           <div className="panel-head">
             <div>
+              <button type="button" className="secondary" disabled={savingPayment} onClick={() => {
+                setSelectedId("");
+                setEditor(undefined);
+                setPaymentOpen(false);
+                setAccountPayment("");
+              }}>← Customers</button>
               <h3>{selected.name}&apos;s account</h3>
             </div>
             <button type="button" className="secondary" onClick={() => {
@@ -2412,6 +2489,9 @@ function Customers({
               <div><small>Net goods</small><b>{money(report.goods)}</b></div>
               <div><small>Payments received</small><b>{money(report.payments)}</b></div>
               <div><small>Balance due</small><b className={report.balance > 0 ? "danger" : ""}>{report.balance > 0 ? "+" : ""}{money(report.balance)}</b></div>
+              {report.balance >= 0 && Number(selected.credit || 0) > 0 && (
+                <div><small>Current unapplied credit</small><b>{money(-Number(selected.credit))}</b></div>
+              )}
             </div>
           )}
           {paymentOpen && (
@@ -2430,9 +2510,9 @@ function Customers({
             key={selected.id}
             data={data}
             save={save}
-            sales={visibleInvoices}
+            activity={visibleActivity}
           />
-          {invoices.length > invoicesPerPage && (
+          {accountActivity.length > invoicesPerPage && (
             <div className="pagination">
               <button
                 className="secondary"
@@ -2445,8 +2525,7 @@ function Customers({
                 Previous
               </button>
               <span>
-                Page {activeInvoicePage} of {invoicePageCount} · {invoices.length}{" "}
-                invoices
+                Page {activeInvoicePage} of {invoicePageCount} · {accountActivity.length} entries
               </span>
               <button
                 className="secondary"

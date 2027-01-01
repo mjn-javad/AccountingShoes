@@ -233,10 +233,10 @@ export async function initializeDatabase() {
       await client.beginTransaction();
       try {
         await client.query("SELECT revision FROM app_settings WHERE setting_key='store' FOR UPDATE");
-        const [journalMigration] = await client.query("SELECT version FROM schema_migrations WHERE version=4");
+        const [journalMigration] = await client.query("SELECT version FROM schema_migrations WHERE version=5");
         if (!journalMigration.length) {
           await rebuildCustomerJournal(adaptConnection(client), await loadState(client));
-          await client.query("INSERT INTO schema_migrations(version,applied_at) VALUES(4,NOW())");
+          await client.query("INSERT INTO schema_migrations(version,applied_at) VALUES(5,NOW())");
         }
         await client.commit();
       } catch (error) {

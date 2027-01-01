@@ -24,7 +24,7 @@ export async function createInvoiceFromAiDraft(input, userId) {
       if (!String(draftItem.size || "").trim()) throw Object.assign(new Error("Shoe size is required."), { code: "SIZE_REQUIRED", statusCode: 400 });
       if (!finiteNonNegative(draftItem.unitPrice)) throw Object.assign(new Error("Invoice price is invalid."), { code: "INVALID_AI_DRAFT", statusCode: 400 });
       if (String(product.code || "").trim().toLowerCase() !== String(draftItem.code || "").trim().toLowerCase() || String(product.color || "").trim().toLowerCase() !== String(draftItem.color || "").trim().toLowerCase()) throw Object.assign(new Error("The selected shoe code or color changed. Analyze the command again."), { code: "PRODUCT_MISMATCH", statusCode: 409 });
-      return { id: randomUUID(), productId: String(product.id), name: `${product.code} · ${product.brand} · ${product.color} · Size ${String(draftItem.size).trim()}`, size: String(draftItem.size).trim(), qty: Number(draftItem.quantity), price: Number(draftItem.unitPrice) };
+      return { id: randomUUID(), productId: String(product.id), name: `${product.code} · ${product.brand} · ${product.color} · Size ${String(draftItem.size).trim()}`, code: product.code, color: product.color, size: String(draftItem.size).trim(), qty: Number(draftItem.quantity), price: Number(draftItem.unitPrice) };
     });
     const total = items.reduce((sum, item) => sum + item.qty * item.price, 0);
     const createdAt = new Date().toISOString();

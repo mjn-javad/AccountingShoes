@@ -1,3 +1,5 @@
+import { invoiceItemFields } from "../lib/invoice-account.mjs";
+
 const cents = (value) => Math.round((Number(value) || 0) * 100);
 const dayOf = (value) => {
   const date = new Date(value || "");
@@ -10,6 +12,7 @@ export function buildCustomerDays(state) {
   const byCustomer = new Map(state.customers.map((customer) => [String(customer.id), new Map()]));
   const chatOwners = new Map(state.customers.filter((customer) => customer.telegramId)
     .map((customer) => [String(customer.telegramId), String(customer.id)]));
+  const products = new Map((state.products || []).map((product) => [String(product.id), product]));
   const add = (id, date, event) => {
     const days = byCustomer.get(String(id));
     const day = dayOf(date);
@@ -22,7 +25,9 @@ export function buildCustomerDays(state) {
     const soldAt = sale.createdAt || sale.date;
     add(id, soldAt, {
       kind: "sale", amount: cents(sale.total), id: sale.id,
-      items: (sale.items || []).map(({ name, qty, price }) => ({ name, qty, price })),
+      items: (sale.items || []).map((item) => ({
+        ...invoiceItemFields(item, products.get(String(item.productId))), qty: item.qty, price: item.price,
+      })),
     });
     let returned = 0;
     for (const entry of sale.returnRecords || []) {
@@ -30,7 +35,10 @@ export function buildCustomerDays(state) {
       returned += amount;
       add(id, entry.date || entry.returnedAt || soldAt, {
         kind: "return", amount, id: sale.id,
-        description: entry.productName || "Item", qty: entry.qty,
+        item: invoiceItemFields((sale.items || []).find((item) => entry.saleItemId
+          ? item.id === entry.saleItemId : item.productId === entry.productId) || { name: entry.productName },
+        products.get(String(entry.productId))),
+        qty: entry.qty,
       });
     }
     // Historical aggregates sometimes predate per-item return events.
