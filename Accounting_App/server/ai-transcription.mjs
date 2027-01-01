@@ -1,4 +1,4 @@
-const DEFAULT_TRANSCRIPTION_MODEL = "gapgpt/whisper-1";
+const DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";
 const MAX_TRANSCRIPTION_BYTES = 10_000_000;
 
 const extensionForMimeType = (mimeType) => {

@@ -143,7 +143,9 @@ function normalizeCustomer(row: CustomerRow): StoreCustomer {
 export async function getStoreCustomer(telegramId: number | string): Promise<StoreCustomer | null> {
   await ensureStoreTables();
   const rows = await prisma.$queryRawUnsafe<CustomerRow[]>(
-    "SELECT id, telegram_id, name, status, registered_at FROM telegram_customers WHERE telegram_id = ? LIMIT 1",
+    `SELECT id, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.telegramId')) AS telegram_id,
+      name, 'approved' AS status, updated_at AS registered_at
+      FROM customers WHERE JSON_UNQUOTE(JSON_EXTRACT(payload, '$.telegramId')) = ? LIMIT 1`,
     String(telegramId),
   );
   return rows[0] ? normalizeCustomer(rows[0]) : null;
@@ -207,7 +209,7 @@ export async function getCustomerInvoices(customer: StoreCustomer): Promise<Stor
     `SELECT id, sale_date, customer_name, total, status, payload
        FROM sales
       WHERE customer_id = ?
-         OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.telegramId')) = ?
+         OR ((customer_id IS NULL OR customer_id = '') AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.telegramId')) = ?)
       ORDER BY sale_date DESC
       LIMIT 50`,
     customer.id,

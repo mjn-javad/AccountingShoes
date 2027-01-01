@@ -41,7 +41,8 @@ const MAX_BODY_BYTES = 25_000_000;
 const MAX_AUDIO_BYTES = 10_000_000;
 const MAX_PRODUCT_IMAGE_BYTES = 200 * 1024;
 const PRODUCT_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const SESSION_SECONDS = 12 * 60 * 60;
+const ACCESS_SECONDS = 15 * 60;
+const SESSION_SECONDS = 30 * 24 * 60 * 60;
 const PASSWORD_MIN_LENGTH = 8;
 const secureCookie = process.env.HESABYAR_SECURE_COOKIE === "1";
 const allowedOrigins = new Set([
@@ -330,8 +331,12 @@ function readCookies(request) {
   return result;
 }
 
-function sessionCookie(token, maxAge = SESSION_SECONDS) {
-  return `hesabyar_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secureCookie ? "; Secure" : ""}`;
+function sessionCookies(access, refresh, remaining = SESSION_SECONDS) {
+  const flags = `HttpOnly; SameSite=Strict${secureCookie ? "; Secure" : ""}`;
+  return [
+    `hesabyar_session=${access}; ${flags}; Path=/; Max-Age=${Math.min(remaining, ACCESS_SECONDS)}`,
+    `hesabyar_refresh=${refresh}; ${flags}; Path=/api/auth; Max-Age=${remaining}`,
+  ];
 }
 
 const mapUser = (row) =>
@@ -351,7 +356,8 @@ async function currentUser(request) {
   const result = await query(
     `SELECT u.id,u.username,u.display_name,u.role,u.must_change_password
      FROM sessions s JOIN users u ON u.id=s.user_id
-     WHERE s.token_hash=$1 AND s.expires_at>NOW() AND u.active=TRUE`,
+     WHERE s.token_hash=$1 AND s.expires_at>NOW() AND u.active=TRUE
+       AND (s.refresh_hash IS NULL OR s.created_at > NOW() - INTERVAL 15 MINUTE)`,
     [tokenHash(token)],
   );
   return mapUser(result.rows[0]);
@@ -487,22 +493,46 @@ export function createApiServer() {
         }
         loginAttempts.delete(username);
         const token = randomBytes(32).toString("hex");
+        const refresh = randomBytes(32).toString("hex");
         const expires = new Date(now.getTime() + SESSION_SECONDS * 1000);
         await query(
-          "INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES($1,$2,$3,$4)",
-          [tokenHash(token), row.id, expires, now],
+          "INSERT INTO sessions(token_hash,user_id,expires_at,created_at,refresh_hash) VALUES($1,$2,$3,$4,$5)",
+          [tokenHash(token), row.id, expires, now, tokenHash(refresh)],
         );
         await audit(row.id, "LOGIN", "user", row.id);
         return json(
           response,
           200,
           { user: mapUser(row) },
-          { "Set-Cookie": sessionCookie(token) },
+          { "Set-Cookie": sessionCookies(token, refresh) },
         );
       }
 
       if (url.pathname === "/api/auth/session" && request.method === "GET") {
         return json(response, 200, { authenticated: Boolean(await currentUser(request)) });
+      }
+
+      if (url.pathname === "/api/auth/refresh" && request.method === "POST") {
+        const refresh = readCookies(request).hesabyar_refresh;
+        if (!refresh) return json(response, 200, { authenticated: false });
+        const access = randomBytes(32).toString("hex");
+        const nextRefresh = randomBytes(32).toString("hex");
+        const remaining = await withTransaction(async (client) => {
+          const result = await client.query(
+            `SELECT TIMESTAMPDIFF(SECOND,NOW(),s.expires_at) AS remaining
+             FROM sessions s JOIN users u ON u.id=s.user_id
+             WHERE s.refresh_hash=? AND s.expires_at>NOW() AND u.active=TRUE FOR UPDATE`,
+            [tokenHash(refresh)],
+          );
+          const seconds = Number(result.rows[0]?.remaining || 0);
+          if (seconds > 0) await client.query(
+            "UPDATE sessions SET token_hash=?, refresh_hash=?, created_at=NOW() WHERE refresh_hash=?",
+            [tokenHash(access), tokenHash(nextRefresh), tokenHash(refresh)],
+          );
+          return seconds;
+        });
+        return json(response, 200, { authenticated: remaining > 0 },
+          remaining > 0 ? { "Set-Cookie": sessionCookies(access, nextRefresh, remaining) } : {});
       }
 
       if (url.pathname === "/api/auth/me" && request.method === "GET") {
@@ -512,16 +542,16 @@ export function createApiServer() {
       }
 
       if (url.pathname === "/api/auth/logout" && request.method === "POST") {
-        const token = readCookies(request).hesabyar_session;
-        if (token)
-          await query("DELETE FROM sessions WHERE token_hash=$1", [
-            tokenHash(token),
+        const { hesabyar_session: token, hesabyar_refresh: refresh } = readCookies(request);
+        if (token || refresh)
+          await query("DELETE FROM sessions WHERE token_hash=$1 OR refresh_hash=$2", [
+            token ? tokenHash(token) : null, refresh ? tokenHash(refresh) : null,
           ]);
         return json(
           response,
           200,
           { ok: true },
-          { "Set-Cookie": sessionCookie("", 0) },
+          { "Set-Cookie": sessionCookies("", "", 0) },
         );
       }
 
@@ -610,7 +640,7 @@ export function createApiServer() {
         const from = url.searchParams.get("from") || "";
         const to = url.searchParams.get("to") || "";
         const inRange = (value) => { const day = new Date(value).toISOString().slice(0, 10); return (!from || day >= from) && (!to || day <= to); };
-        const sales = state.sales.filter((sale) => (sale.customerId === customer.id || sale.telegramId === customer.telegramId) && inRange(sale.createdAt || sale.date)).sort((a, b) => new Date(a.createdAt || a.date) - new Date(b.createdAt || b.date));
+        const sales = state.sales.filter((sale) => (sale.customerId === customer.id || (customer.telegramId && sale.telegramId === customer.telegramId)) && inRange(sale.createdAt || sale.date)).sort((a, b) => new Date(a.createdAt || a.date) - new Date(b.createdAt || b.date));
         const accountPayments = (state.accountPayments || []).filter((payment) => payment.customerId === customer.id && inRange(payment.paidAt));
         const pdf = await createSimpleCustomerStatementPdf(customer, sales, accountPayments, state.products, from, to);
         await audit(user.id, "CUSTOMER_STATEMENT_PDF", "customer", customer.id, { from, to, invoiceCount: sales.length });

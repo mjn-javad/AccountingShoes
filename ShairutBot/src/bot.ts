@@ -3,7 +3,6 @@ import "dotenv/config";
 import { Bot, GrammyError, HttpError, Keyboard } from "grammy";
 import { HttpsProxyAgent } from "https-proxy-agent";
 
-import { registerConversations } from "./bot/register-conversations.js";
 import { registerModules } from "./bot/register-module.js";
 import { setupCommands } from "./bot/setup-commands.js";
 import type { AppContext } from "./types/context.js";
@@ -24,7 +23,6 @@ const bot = new Bot<AppContext>(token, {
     ...(proxyUrl ? { baseFetchConfig: { agent: new HttpsProxyAgent(proxyUrl) } } : {}),
   },
 });
-registerConversations(bot);
 registerModules(bot);
 
 const wait = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
@@ -43,28 +41,28 @@ async function connectToTelegram(): Promise<void> {
 }
 
 const mainKeyboard = new Keyboard()
-  .text("📝 Register").text("🧾 My invoices")
+  .text("My invoices")
   .row()
   .text("👤 My status").text("ℹ️ Help")
   .resized();
 
 bot.command("start", async (ctx) => {
   await ctx.reply(
-    "👟 Welcome to the shoe store customer bot!\n\n📝 Register with your name to connect your account. After the store owner approves you, you can view invoices, payments, delivery details, and returns here.",
+    ctx.chat.type === "private" ? `Share this chat ID with the store to connect your invoices: ${ctx.chat.id}` : "Open this bot in a private chat to connect your invoices.",
     { reply_markup: mainKeyboard },
   );
 });
 
 bot.command("help", async (ctx) => {
   await ctx.reply(
-    "ℹ️ Available actions:\n\n📝 Register — submit your name.\n👤 My status — see approval status.\n🧾 My invoices — see invoice totals, payment history, delivery details, and returns.\n\n📅 All dates are Gregorian and all messages are sent through Telegram.",
+    "Use My invoices to view your purchases. To link your chat, use /start in a private chat and share the chat ID with the store.",
     { reply_markup: mainKeyboard },
   );
 });
 
 bot.hears(/^(?:ℹ️ )?Help$/, async (ctx) => {
   await ctx.reply(
-    "ℹ️ Available actions:\n\n📝 Register — submit your name.\n👤 My status — see approval status.\n🧾 My invoices — see invoice totals, payment history, delivery details, and returns.",
+    "Use My invoices to view your purchases. To link your chat, use /start in a private chat and share the chat ID with the store.",
     { reply_markup: mainKeyboard },
   );
 });

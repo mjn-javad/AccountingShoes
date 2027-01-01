@@ -167,6 +167,18 @@ export function validateState(input) {
     brandNames.add(name);
   }
   for (const customer of state.customers) { if (!String(customer.name || "").trim() || !isFiniteNonNegative(customer.debt) || !isFiniteNonNegative(customer.credit ?? 0) || !isFiniteNonNegative(customer.totalBuy)) return { ok: false, error: "Customer data is invalid." }; }
+  const customerCodes = new Set();
+  const customerChats = new Set();
+  for (const customer of state.customers) {
+    const code = String(customer.code ?? "").trim().toLowerCase();
+    const chat = String(customer.telegramId ?? "").trim();
+    if (code.length > 64 || (customer.phone && !/^\+?[\d ()-]{7,25}$/.test(customer.phone)))
+      return { ok: false, error: "Customer code or phone is invalid." };
+    if ((code && customerCodes.has(code)) || (chat && customerChats.has(chat)))
+      return { ok: false, error: "Customer codes and Telegram chat IDs must be unique." };
+    if (code) customerCodes.add(code);
+    if (chat) customerChats.add(chat);
+  }
   for (const payment of state.accountPayments) { if (!payment.customerId || !isFiniteNonNegative(payment.amount) || !isFiniteNonNegative(payment.allocatedAmount) || !isFiniteNonNegative(payment.creditAmount)) return { ok: false, error: "Customer account payment is invalid." }; }
   for (const sale of state.sales) { if (!isFiniteNonNegative(sale.total) || !Array.isArray(sale.items) || sale.items.some((item) => !isFiniteNonNegative(item.qty) || !isFiniteNonNegative(item.price))) return { ok: false, error: "Sale data is invalid." }; if (sale.returnRecords != null && (!Array.isArray(sale.returnRecords) || sale.returnRecords.some((item) => !item || !isFiniteNonNegative(item.qty) || !isFiniteNonNegative(item.amount)))) return { ok: false, error: "Return data is invalid." }; }
   for (const transaction of state.transactions) if (!isFiniteNonNegative(transaction.amount)) return { ok: false, error: "Transaction data is invalid." };
@@ -182,6 +194,8 @@ export async function initializeDatabase() {
     const client = await getPool().getConnection();
     try {
       for (const statement of stateTableSql) await client.query(statement);
+      const [refreshColumns] = await client.query("SHOW COLUMNS FROM sessions LIKE 'refresh_hash'");
+      if (!refreshColumns.length) await client.query("ALTER TABLE sessions ADD COLUMN refresh_hash CHAR(64) NULL UNIQUE");
       const [productColumns] = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='products'");
       const productColumnNames = new Set(productColumns.map((row) => String(row.column_name ?? row.COLUMN_NAME).toLowerCase()));
       if (!productColumnNames.has("product_code")) await client.query("ALTER TABLE products ADD COLUMN product_code VARCHAR(128) NULL AFTER barcode");

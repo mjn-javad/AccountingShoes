@@ -5,13 +5,12 @@ export async function setupCommands(bot: Bot<AppContext>) {
   await Promise.all([
     bot.api.deleteMyCommands({ language_code: "fa" }),
     bot.api.deleteMyCommands({ language_code: "ar" }),
-    bot.api.setMyDescription("Register with the shoe store and view your approved invoices, payments, delivery details, and returns."),
-    bot.api.setMyShortDescription("Shoe-store registration and invoices"),
+    bot.api.setMyDescription("View your shoe-store invoices, payments, delivery details, and returns."),
+    bot.api.setMyShortDescription("Shoe-store invoices"),
   ]);
   await bot.api.setMyCommands([
     { command: "start", description: "Open the shoe store bot" },
-    { command: "register", description: "Register with the store" },
-    { command: "status", description: "Check registration status" },
+    { command: "status", description: "Check whether your chat is linked" },
     { command: "invoices", description: "View your invoices" },
     { command: "help", description: "Show help" },
     { command: "cancel", description: "Cancel the current action" },

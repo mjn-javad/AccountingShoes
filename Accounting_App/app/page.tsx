@@ -28,6 +28,8 @@ type TelegramCustomer = {
 type Customer = {
   id: string;
   name: string;
+  code?: string;
+  phone?: string;
   telegramId?: string;
   debt: number;
   credit?: number;
@@ -116,11 +118,9 @@ type StoreData = {
   [key: string]: unknown;
 };
 type Page =
-  | "dashboard"
   | "products"
   | "sales"
   | "customers"
-  | "registrations"
   | "notifications";
 type AiInvoiceExtraction = {
   customerName: string;
@@ -244,7 +244,15 @@ const saleBalance = (sale: Sale) =>
 const customerBalance = (customer: Customer) =>
   Math.max(0, Number(customer.debt || 0) - Number(customer.credit || 0));
 
-async function request<T>(path: string, options: RequestInit = {}) {
+let refreshingSession: Promise<boolean> | undefined;
+function refreshSession() {
+  return refreshingSession ??= fetch(api("/auth/refresh"), {
+    method: "POST", credentials: "include",
+  }).then(async (result) => result.ok && Boolean((await result.json()).authenticated))
+    .finally(() => { refreshingSession = undefined; });
+}
+
+async function request<T>(path: string, options: RequestInit = {}, retry = true) {
   const headers = new Headers(options.headers);
   if (typeof options.body === "string" && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
@@ -253,6 +261,8 @@ async function request<T>(path: string, options: RequestInit = {}) {
     credentials: "include",
     headers,
   });
+  if (response.status === 401 && retry && !path.startsWith("/auth/") && await refreshSession())
+    return request<T>(path, options, false);
   if (!response.ok)
     throw new Error(
       (await response.json().catch(() => ({}))).message || "Request failed",
@@ -314,12 +324,12 @@ function App() {
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
   const [data, setData] = useState<StoreData>(empty);
   const [revision, setRevision] = useState(0);
-  const [page, setPage] = useState<Page>("dashboard");
+  const [page, setPage] = useState<Page>("customers");
   const [toast, setToast] = useState("");
   const load = async () => {
     try {
       const session = await request<{ authenticated: boolean }>("/auth/session");
-      if (!session.authenticated) {
+      if (!session.authenticated && !await refreshSession()) {
         setLoggedIn(false);
         return;
       }
@@ -364,24 +374,10 @@ function App() {
   };
   if (loggedIn === null) return <div className="loading">Loading…</div>;
   if (!loggedIn) return <Login onLogin={load} />;
-  const pending = data.telegramCustomers.filter(
-    (customer) => customer.status === "pending",
-  ).length;
-  const debt = data.customers.reduce(
-    (sum, customer) => sum + customerBalance(customer),
-    0,
-  );
   const nav: [Page, string, string][] = [
-    ["dashboard", "Overview", "⌂"],
+    ["customers", "Customers", "♙"],
     ["products", "Shoes", "▦"],
     ["sales", "Sales & invoices", "＋"],
-    ["customers", "Customers", "♙"],
-    [
-      "registrations",
-      `Telegram requests${pending ? ` (${pending})` : ""}`,
-      "✦",
-    ],
-    ["notifications", "Reminders", "◷"],
   ];
   return (
     <div className="app-shell">
@@ -425,13 +421,9 @@ function App() {
             {new Date().toLocaleDateString("en-GB", { dateStyle: "full" })}
           </div>
         </header>
-        {page === "dashboard" && (
-          <Dashboard data={data} debt={debt} pending={pending} go={setPage} />
-        )}
         {page === "products" && <Products data={data} save={save} />}
         {page === "sales" && <Sales data={data} save={save} reload={load} />}
         {page === "customers" && <Customers data={data} save={save} />}
-        {page === "registrations" && <Registrations data={data} save={save} />}
         {page === "notifications" && <Notifications data={data} save={save} />}
       </main>
       {toast && <div className="toast">{toast}</div>}
@@ -439,144 +431,6 @@ function App() {
   );
 }
 
-function Dashboard({
-  data,
-  debt,
-  pending,
-  go,
-}: {
-  data: StoreData;
-  debt: number;
-  pending: number;
-  go: (page: Page) => void;
-}) {
-  const unpaid = data.sales.filter((sale) => saleBalance(sale) > 0).length;
-  const now = Date.now();
-  const today = new Date().toISOString().slice(0, 10);
-  const last30Days = data.sales.filter((sale) => now - new Date(sale.createdAt || sale.date).getTime() <= 30 * 86400000);
-  const todaySales = data.sales.filter((sale) => (sale.createdAt || sale.date).slice(0, 10) === today).reduce((sum, sale) => sum + sale.total - saleReturned(sale), 0);
-  const monthSales = last30Days.reduce((sum, sale) => sum + sale.total - saleReturned(sale), 0);
-  const monthReturns = last30Days.reduce((sum, sale) => sum + saleReturned(sale), 0);
-  const overdue = data.sales.filter((sale) => saleBalance(sale) > 0 && now - new Date(sale.createdAt || sale.date).getTime() >= 20 * 86400000).length;
-  const totalCredit = data.customers.reduce((sum, customer) => sum + Number(customer.credit || 0), 0);
-  const topDebtors = [...data.customers].filter((customer) => customerBalance(customer) > 0).sort((a, b) => customerBalance(b) - customerBalance(a)).slice(0, 5);
-  return (
-    <>
-      <section className="hero">
-        <div>
-          <span className="eyebrow">TODAY AT A GLANCE</span>
-          <h1>Keep every pair moving.</h1>
-        </div>
-        <button className="primary" onClick={() => go("sales")}>
-          Create sale <b>＋</b>
-        </button>
-      </section>
-      <div className="metric-grid">
-        <Metric
-          label="Today sales"
-          value={money(todaySales)}
-          note="Net after returns"
-        />
-        <Metric
-          label="Outstanding"
-          value={money(debt)}
-          note={`${unpaid} invoices with balance`}
-          danger
-        />
-        <Metric
-          label="Last 30 days"
-          value={money(monthSales)}
-          note={`${last30Days.length} invoices`}
-        />
-        <Metric
-          label="Returns · 30 days"
-          value={money(monthReturns)}
-          note="Returned value"
-          warning
-        />
-        <Metric label="Overdue 20+ days" value={String(overdue)} note="Unpaid invoices" danger />
-        <Metric label="Customer credit" value={money(totalCredit)} note="Available credit" />
-        <Metric
-          label="Telegram approvals"
-          value={String(pending)}
-          note="Pending requests"
-          warning
-        />
-      </div>
-      <div className="two-col">
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <h3>Recent sales</h3>
-              <p>Your latest invoices</p>
-            </div>
-            <button className="link" onClick={() => go("sales")}>
-              View all
-            </button>
-          </div>
-          {data.sales.slice(0, 5).map((sale) => (
-            <div className="list-row" key={sale.id}>
-              <span className="avatar">{sale.customerName?.[0] || "W"}</span>
-              <div>
-                <b>{sale.customerName || "Walk-in customer"}</b>
-                <small>
-                  {dateText(sale.createdAt)} · {sale.items.length} item(s)
-                </small>
-              </div>
-              <strong>{money(sale.total - saleReturned(sale))}</strong>
-            </div>
-          ))}
-          {!data.sales.length && (
-            <Empty text="No sales yet. Start with your first invoice." />
-          )}
-        </section>
-        <section className="panel">
-          <div className="panel-head">
-            <h3>Highest balances</h3>
-            <button className="link" onClick={() => go("customers")}>
-              Customers
-            </button>
-          </div>
-          {topDebtors.map((customer) => (
-            <div className="list-row" key={customer.id}>
-              <span className="avatar">{customer.name[0]}</span>
-              <div>
-                <b>{customer.name}</b>
-                <small>Credit {money(Number(customer.credit || 0))}</small>
-              </div>
-              <strong className="danger">{money(customerBalance(customer))}</strong>
-            </div>
-          ))}
-          {!topDebtors.length && <Empty text="No customer balances." />}
-        </section>
-      </div>
-    </>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  note,
-  danger,
-  warning,
-}: {
-  label: string;
-  value: string;
-  note: string;
-  danger?: boolean;
-  warning?: boolean;
-}) {
-  return (
-    <article className="metric">
-      <span>{label}</span>
-      <strong className={danger ? "danger" : warning ? "warning" : ""}>
-        {value}
-      </strong>
-      <small>{note}</small>
-    </article>
-  );
-}
 
 function Products({
   data,
@@ -1857,7 +1711,7 @@ function Sales({
     return productSearchTerms.every((term) => searchable.includes(term));
   }).slice(0, 8);
   const filteredCustomers = data.customers.filter((customer) =>
-    customer.name.toLowerCase().includes(customerQuery.trim().toLowerCase()),
+    [customer.name, customer.code].some((value) => value?.toLowerCase().includes(customerQuery.trim().toLowerCase())),
   ).slice(0, 8);
   const addItem = () => {
     const product = data.products.find(
@@ -2778,15 +2632,18 @@ function Customers({
   const [toDate, setToDate] = useState("");
   const [accountPayment, setAccountPayment] = useState("");
   const [paymentError, setPaymentError] = useState("");
+  const [editor, setEditor] = useState<{ id?: string; name: string; code: string; phone: string; telegramId: string }>();
+  const [customerError, setCustomerError] = useState("");
+  const [savingCustomer, setSavingCustomer] = useState(false);
   const customers = data.customers.filter((customer) =>
-    customer.name.toLowerCase().includes(customerQuery.trim().toLowerCase()),
+    [customer.name, customer.code].some((value) => value?.toLowerCase().includes(customerQuery.trim().toLowerCase())),
   );
   const selected = data.customers.find((customer) => customer.id === selectedId);
   const allInvoices = selected
     ? data.sales.filter(
         (sale) =>
           sale.customerId === selected.id ||
-          sale.telegramId === selected.telegramId,
+          (!sale.customerId && !!selected.telegramId && sale.telegramId === selected.telegramId),
       ).sort(
         (first, second) =>
           new Date(second.createdAt || second.date).getTime() -
@@ -2938,14 +2795,61 @@ function Customers({
       <section className="panel customer-list">
         <div className="panel-head">
           <div>
-            <h3>Approved customers</h3>
+            <h3>Customers</h3>
           </div>
+          <button type="button" className="secondary" onClick={() => {
+            setCustomerError("");
+            setEditor({ name: "", code: "", phone: "", telegramId: "" });
+          }}>Add customer</button>
         </div>
+        {editor && <form className="stack" onSubmit={async (event) => {
+          event.preventDefault();
+          if (savingCustomer) return;
+          const name = editor.name.trim();
+          const code = editor.code.trim();
+          const phone = editor.phone.trim();
+          const telegramId = editor.telegramId.trim();
+          if (!name || !code || !/^\+?[\d ()-]{7,25}$/.test(phone) ||
+              (telegramId && !/^\d{1,16}$/.test(telegramId))) {
+            return setCustomerError("Enter a name, code, valid phone and optional Telegram chat ID.");
+          }
+          if (data.customers.some((customer) => customer.id !== editor.id &&
+            (customer.code?.toLowerCase() === code.toLowerCase() || (telegramId && customer.telegramId === telegramId)))) {
+            return setCustomerError("Customer code or Telegram chat ID is already in use.");
+          }
+          const existing = data.customers.find((customer) => customer.id === editor.id);
+          const customer: Customer = {
+            ...(existing || { id: makeId(), debt: 0, totalBuy: 0 }),
+            name, code, phone, telegramId: telegramId || undefined,
+          };
+          setSavingCustomer(true);
+          setCustomerError("");
+          try {
+            const saved = await save({ ...data, customers: existing
+              ? data.customers.map((item) => item.id === existing.id ? customer : item)
+              : [customer, ...data.customers] });
+            if (!saved) return setCustomerError("Customer could not be saved.");
+            setSelectedId(customer.id);
+            setInvoicePage(1);
+            setEditor(undefined);
+          } finally {
+            setSavingCustomer(false);
+          }
+        }}>
+          <label>Name<input required maxLength={255} value={editor.name} onChange={(e) => setEditor({ ...editor, name: e.target.value })} /></label>
+          <label>Customer code<input required maxLength={64} value={editor.code} onChange={(e) => setEditor({ ...editor, code: e.target.value })} /></label>
+          <label>Mobile phone<input required type="tel" maxLength={25} value={editor.phone} onChange={(e) => setEditor({ ...editor, phone: e.target.value })} /></label>
+          <label>Telegram chat ID (optional)<input inputMode="numeric" maxLength={16} value={editor.telegramId} onChange={(e) => setEditor({ ...editor, telegramId: e.target.value })} /></label>
+          <small>Ask the customer to start the bot and share the chat ID shown there.</small>
+          {customerError && <div className="form-error">{customerError}</div>}
+          <button className="primary" disabled={savingCustomer}>Save customer</button>
+          <button type="button" className="secondary" disabled={savingCustomer} onClick={() => setEditor(undefined)}>Cancel</button>
+        </form>}
         <input
           className="search-wide customer-search"
           value={customerQuery}
           onChange={(event) => setCustomerQuery(event.target.value)}
-          placeholder="Search by customer name…"
+          placeholder="Search by name or code"
         />
         {customers.map((customer) => (
           <button
@@ -2959,7 +2863,7 @@ function Customers({
             <span className="avatar">{customer.name[0]}</span>
             <span className="customer-main">
               <b>{customer.name}</b>
-              <small>Telegram: {customer.telegramId || "manual"}</small>
+              <small>{[customer.code, customer.phone].filter(Boolean).join(" · ")}</small>
             </span>
             <strong className={customerBalance(customer) ? "danger" : "good-text"}>
               {money(customerBalance(customer))}
@@ -2972,7 +2876,7 @@ function Customers({
             text={
               data.customers.length
                 ? "No customers match your search."
-                : "Approve a Telegram registration to see customers here."
+                : "Add your first customer."
             }
           />
         )}
@@ -2987,6 +2891,10 @@ function Customers({
                 {money(customerBalance(selected))} · Credit {money(Number(selected.credit || 0))}
               </p>
             </div>
+            <button type="button" className="secondary" onClick={() => {
+              setCustomerError("");
+              setEditor({ id: selected.id, name: selected.name, code: selected.code || "", phone: selected.phone || "", telegramId: selected.telegramId || "" });
+            }}>Edit customer</button>
           </div>
           <div className="customer-statement-tools">
             <label>
@@ -3093,115 +3001,6 @@ function Customers({
   );
 }
 
-function Registrations({
-  data,
-  save,
-}: {
-  data: StoreData;
-  save: (data: StoreData) => void;
-}) {
-  const approve = (registration: TelegramCustomer) => {
-    const customer: Customer = {
-      id: registration.id,
-      name: registration.name,
-      telegramId: registration.telegramId,
-      debt: 0,
-      credit: 0,
-      totalBuy: 0,
-    };
-    const approvedAt = iso();
-    const approvalText =
-      "✅ Your store registration has been approved. You can now view your invoices in the bot.";
-    const alreadyQueued =
-      Boolean(registration.approvalNotifiedAt) ||
-      data.notifications.some(
-        (notification) =>
-          notification.telegramId === registration.telegramId &&
-          (notification.kind === "approval" ||
-            notification.message === approvalText),
-      );
-    const approvalNotice: Notification = {
-      id: makeId(),
-      telegramId: registration.telegramId,
-      channel: "telegram",
-      kind: "approval",
-      message: approvalText,
-      sentAt: approvedAt,
-      delivered: false,
-    };
-    save({
-      ...data,
-      telegramCustomers: data.telegramCustomers.map((item) =>
-        item.id === registration.id
-          ? {
-              ...item,
-              status: "approved",
-              approvalNotifiedAt: alreadyQueued
-                ? item.approvalNotifiedAt
-                : approvedAt,
-            }
-          : item,
-      ),
-      customers: data.customers.some((item) => item.id === registration.id)
-        ? data.customers
-        : [customer, ...data.customers],
-      notifications: alreadyQueued
-        ? data.notifications
-        : [approvalNotice, ...data.notifications],
-    });
-  };
-  const remove = (registration: TelegramCustomer) =>
-    save({
-      ...data,
-      telegramCustomers: data.telegramCustomers.filter(
-        (item) => item.id !== registration.id,
-      ),
-      customers: data.customers.filter((item) => item.id !== registration.id),
-    });
-  return (
-    <section className="panel">
-      <div className="panel-head">
-        <div>
-          <h3>Telegram registration requests</h3>
-        </div>
-      </div>
-      {data.telegramCustomers.map((registration) => (
-        <div className="request-row" key={registration.id}>
-          <span className="avatar">{registration.name[0]}</span>
-          <div>
-            <b>{registration.name}</b>
-            <small>
-              ID {registration.telegramId} ·{" "}
-              {dateText(registration.registeredAt)}
-            </small>
-          </div>
-          <span
-            className={`pill ${registration.status === "approved" ? "good" : registration.status === "pending" ? "warning" : ""}`}
-          >
-            {registration.status}
-          </span>
-          {registration.status === "pending" && (
-            <button
-              className="primary mini"
-              onClick={() => approve(registration)}
-            >
-              Approve
-            </button>
-          )}
-          <button
-            className="danger-button"
-            onClick={() => remove(registration)}
-          >
-            Delete
-          </button>
-        </div>
-      ))}
-      {!data.telegramCustomers.length && (
-        <Empty text="No Telegram registration requests yet." />
-      )}
-    </section>
-  );
-}
 
 function Notifications({
   data,
