@@ -3,6 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
+import { rebuildCustomerJournal, readCustomerJournal } from "./customer-journal.mjs";
 
 const envFile = resolve(process.env.HESABYAR_ENV_FILE || (process.env.NODE_ENV === "test" ? ".env.test" : ".env"));
 try { process.loadEnvFile(envFile); } catch (error) { if (error?.code !== "ENOENT") console.warn(`Environment file could not be read: ${error.message}`); }
@@ -36,7 +37,9 @@ const mysqlSql = (sql) => String(sql)
   .replace(/\$(\d+)/g, "?");
 
 async function execute(executor, sql, values = []) {
-  const [rows] = await executor.query(mysqlSql(sql), values);
+  const result = await executor.query(mysqlSql(sql), values);
+  if (!Array.isArray(result)) return result;
+  const [rows] = result;
   return { rows: Array.isArray(rows) ? rows : [], rowCount: Number(rows?.affectedRows ?? rows?.length ?? 0), raw: rows };
 }
 
@@ -80,6 +83,11 @@ const stateTableSql = [
   `CREATE TABLE IF NOT EXISTS brands (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, name VARCHAR(255) NOT NULL, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, UNIQUE KEY uq_brands_name (name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS product_images (product_id VARCHAR(160) PRIMARY KEY, mime_type VARCHAR(80) NOT NULL, image_data MEDIUMBLOB NOT NULL, size_bytes INT UNSIGNED NOT NULL, updated_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS customers (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, name VARCHAR(255) NOT NULL, phone VARCHAR(80), debt DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_customers_name (name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS customer_statement_days (
+    customer_id VARCHAR(160) NOT NULL, day DATE NOT NULL,
+    goods_cents BIGINT NOT NULL, paid_cents BIGINT NOT NULL, events JSON NOT NULL,
+    PRIMARY KEY (customer_id,day)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS customer_account_payments (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, customer_id VARCHAR(160) NOT NULL, paid_at DATETIME(3) NOT NULL, amount DECIMAL(20,2) NOT NULL, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_account_payments_customer (customer_id,paid_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS suppliers (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, name VARCHAR(255) NOT NULL, phone VARCHAR(80), debt DECIMAL(20,2) NOT NULL DEFAULT 0, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS sales (id VARCHAR(160) PRIMARY KEY, position INT NOT NULL, sale_date VARCHAR(40) NOT NULL, customer_id VARCHAR(160), customer_name VARCHAR(255), total DECIMAL(20,2) NOT NULL DEFAULT 0, payment VARCHAR(40), status VARCHAR(30) NOT NULL, payload JSON NOT NULL, updated_at DATETIME(3) NOT NULL, INDEX idx_sales_date (sale_date), INDEX idx_sales_customer (customer_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -221,6 +229,19 @@ export async function initializeDatabase() {
           color,sell_price,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aliases')),'[]') aliases
         FROM products`);
       await client.query("INSERT IGNORE INTO app_settings(setting_key,setting_value,revision,updated_at) VALUES('store',NULL,0,NULL)");
+      await client.beginTransaction();
+      try {
+        await client.query("SELECT revision FROM app_settings WHERE setting_key='store' FOR UPDATE");
+        const [journalMigration] = await client.query("SELECT version FROM schema_migrations WHERE version=4");
+        if (!journalMigration.length) {
+          await rebuildCustomerJournal(adaptConnection(client), await loadState(client));
+          await client.query("INSERT INTO schema_migrations(version,applied_at) VALUES(4,NOW())");
+        }
+        await client.commit();
+      } catch (error) {
+        await client.rollback();
+        throw error;
+      }
       const [users] = await client.query("SELECT COUNT(*) count FROM users");
       if (Number(users[0].count) === 0) { const now = new Date(); await client.query("INSERT INTO users(username,display_name,role,password_hash,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,TRUE,TRUE,?,?)", ["admin", "Store owner", "manager", hashPassword("123456"), now, now]); }
       await client.query("DELETE FROM sessions WHERE expires_at <= NOW()");
@@ -275,6 +296,15 @@ async function replaceStateRows(client, state, now) {
   await insertStateRows(client, stateToSave, now);
   await client.query("DELETE image FROM product_images image LEFT JOIN products product ON product.id=image.product_id WHERE product.id IS NULL");
   await syncDomainTables(client, stateToSave);
+  await rebuildCustomerJournal(client, stateToSave);
+}
+
+export async function loadCustomerStatement(id, options) {
+  return withTransaction(async (client) => {
+    const customer = (await client.query("SELECT id,name FROM customers WHERE id=?", [id])).rows[0];
+    if (!customer) return null;
+    return { customer, ...await readCustomerJournal(client, id, options) };
+  }, { isolation: "REPEATABLE READ" });
 }
 
 export async function getProductImage(productId) {
@@ -346,5 +376,5 @@ export async function restoreBackup(source) {
   return { filename: source };
 }
 export async function databaseHealth() { await initializeDatabase(); const info = (await query("SELECT DATABASE() AS database_name,CURRENT_USER() AS username,VERSION() AS version,NOW() AS server_time")).rows[0]; const counts = {}; for (const config of Object.values(STATE_CONFIGS)) counts[config.table] = Number((await query(`SELECT COUNT(*) count FROM ${config.table}`)).rows[0].count); return { ...info, counts, engine: DATABASE_ENGINE }; }
-export async function resetDatabaseForTests() { await initializeDatabase(); await withTransaction(async (client) => { for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`); for (const table of ["product_images", "sale_items", "sale_payments", "sale_returns", "sale_events", "sessions", "audit_logs", "system_errors", "ai_commands", "users"]) await client.query(`DELETE FROM ${table}`); await client.query("UPDATE app_settings SET setting_value=NULL,revision=0,updated_at=NULL WHERE setting_key='store'"); const now = new Date(); await client.query("INSERT INTO users(username,display_name,role,password_hash,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,TRUE,TRUE,?,?)", ["admin", "Store owner", "manager", hashPassword("123456"), now, now]); }); }
+export async function resetDatabaseForTests() { await initializeDatabase(); await withTransaction(async (client) => { for (const config of Object.values(STATE_CONFIGS)) await client.query(`DELETE FROM ${config.table}`); for (const table of ["customer_statement_days", "product_images", "sale_items", "sale_payments", "sale_returns", "sale_events", "sessions", "audit_logs", "system_errors", "ai_commands", "users"]) await client.query(`DELETE FROM ${table}`); await client.query("UPDATE app_settings SET setting_value=NULL,revision=0,updated_at=NULL WHERE setting_key='store'"); const now = new Date(); await client.query("INSERT INTO users(username,display_name,role,password_hash,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,TRUE,TRUE,?,?)", ["admin", "Store owner", "manager", hashPassword("123456"), now, now]); }); }
 export async function closeDatabase() { if (!pool) return; const activePool = pool; pool = null; initializedPromise = null; await activePool.end(); }

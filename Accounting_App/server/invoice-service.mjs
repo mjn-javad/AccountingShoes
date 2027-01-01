@@ -27,19 +27,18 @@ export async function createInvoiceFromAiDraft(input, userId) {
     });
     const total = items.reduce((sum, item) => sum + item.qty * item.price, 0);
     const createdAt = new Date().toISOString();
-    const paidInFull = Boolean(input.paidInFull);
     const sale = {
       id: randomUUID(), aiCommandId: commandId, date: createdAt.slice(0, 10), createdAt,
       customerId: String(customer.id), customerName: customer.name, telegramId: customer.telegramId, items, total,
-      paid: paidInFull ? total : 0, paymentStatus: paidInFull ? "paid" : "unpaid",
+      paid: 0, paymentStatus: "unpaid",
       lost: Boolean(input.finalNegotiatedPrice), deliveredByDriver: Boolean(input.deliveredByDriver),
       driverDetails: String(input.driverDetails || "").trim(),
-      payments: paidInFull ? [{ id: randomUUID(), amount: total, method: "cash", paidAt: createdAt }] : [], returnRecords: [],
+      payments: [], returnRecords: [],
     };
     const itemText = items.map((item) => `👟 ${item.name} × ${item.qty} — ${money(item.price)}`).join("\n");
     const notification = customer.telegramId ? {
       id: randomUUID(), telegramId: customer.telegramId, channel: "telegram", delivered: false, sentAt: createdAt,
-      message: `🧾 NEW INVOICE\n\n📅 ${dateText(createdAt)}\n${itemText}\n\n💰 Total: ${money(total)}\n${paidInFull ? "✅ Payment: Paid in full" : "⏳ Payment: Unpaid"}${sale.deliveredByDriver ? `\n🚚 Delivered by driver: ${sale.driverDetails}` : "\n🤝 Delivered to you"}`,
+      message: `🧾 NEW INVOICE\n\n📅 ${dateText(createdAt)}\n${itemText}\n\n💰 Total: ${money(total)}${sale.deliveredByDriver ? `\n🚚 Delivered by driver: ${sale.driverDetails}` : "\n🤝 Delivered to you"}`,
     } : null;
     const next = {
       ...state, sales: [sale, ...state.sales],

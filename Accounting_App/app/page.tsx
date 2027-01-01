@@ -1,7 +1,6 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { customerStatementTotals, saleReturnCredits, signedBalance, statementTotalRows } from "../lib/customer-statement.mjs";
 
 type Product = {
   id: string;
@@ -1572,20 +1571,6 @@ function AiInvoiceAssistant({
               <div className="ai-check-grid">
                 <label className="check-row">
                   <input
-                    checked={extraction.paidInFull}
-                    type="checkbox"
-                    onChange={(event) => {
-                      setExtraction({
-                        ...extraction,
-                        paidInFull: event.target.checked,
-                      });
-                      setNeedsRecheck(true);
-                    }}
-                  />
-                  Paid in full
-                </label>
-                <label className="check-row">
-                  <input
                     checked={extraction.finalNegotiatedPrice}
                     type="checkbox"
                     onChange={(event) => {
@@ -1699,7 +1684,6 @@ function Sales({
   const [customerResultsOpen, setCustomerResultsOpen] = useState(false);
   const [size, setSize] = useState("");
   const [price, setPrice] = useState("");
-  const [paidInFull, setPaidInFull] = useState(false);
   const [lost, setLost] = useState(false);
   const [driver, setDriver] = useState(false);
   const [driverDetails, setDriverDetails] = useState("");
@@ -1773,9 +1757,6 @@ function Sales({
       (item) => item.id === customerId,
     );
     if (!items.length || !customer) return;
-    const availableCredit = Number(customer.credit || 0);
-    const creditUsed = !paidInFull && availableCredit >= total ? total : 0;
-    const paidAmount = paidInFull ? total : creditUsed;
     const createdAt = iso();
     const sale: Sale = {
       id: makeId(),
@@ -1786,14 +1767,12 @@ function Sales({
       telegramId: customer.telegramId,
       items,
       total,
-      paid: paidAmount,
-      paymentStatus: paidAmount === total ? "paid" : "unpaid",
+      paid: 0,
+      paymentStatus: "unpaid",
       lost,
       deliveredByDriver: driver,
       driverDetails,
-      payments: paidAmount
-        ? [{ id: makeId(), amount: total, method: creditUsed ? "credit" : "cash", paidAt: createdAt }]
-        : [],
+      payments: [],
       returnRecords: [],
     };
     const itemText = items
@@ -1806,20 +1785,18 @@ function Sales({
         item.id === customer.id
           ? {
               ...item,
-              debt: Math.max(0, item.debt + total - paidAmount),
-              credit: Math.max(0, Number(item.credit || 0) - creditUsed),
+              debt: item.debt + total,
               totalBuy: item.totalBuy + total,
             }
           : item,
       ),
       notifications: notify(
         sale.telegramId,
-        `🧾 NEW INVOICE\n\n📅 ${dateText(createdAt)}\n${itemText}\n\n💰 Total: ${money(total)}\n${paidAmount === total ? "✅ Payment: Paid in full" : "⏳ Payment: Unpaid"}${driver ? `\n🚚 Delivered by driver: ${driverDetails || "details provided at store"}` : "\n🤝 Delivered to you"}`,
+        `🧾 NEW INVOICE\n\n📅 ${dateText(createdAt)}\n${itemText}\n\n💰 Total: ${money(total)}${driver ? `\n🚚 Delivered by driver: ${driverDetails || "details provided at store"}` : "\n🤝 Delivered to you"}`,
       ),
     };
     save(next);
     setItems([]);
-    setPaidInFull(false);
     setLost(false);
     setDriver(false);
     setDriverDetails("");
@@ -2015,14 +1992,6 @@ function Sales({
               />
             </label>
           )}
-          <label className="check payment-check">
-            <input
-              type="checkbox"
-              checked={paidInFull}
-              onChange={(event) => setPaidInFull(event.target.checked)}
-            />{" "}
-            Invoice paid in full
-          </label>
           <div className="total-box">
             <span>Total</span>
             <strong>{money(total)}</strong>
@@ -2044,12 +2013,10 @@ function InvoiceLedger({
   data,
   save,
   sales,
-  compact = false,
 }: {
   data: StoreData;
   save: (data: StoreData) => void;
   sales: Sale[];
-  compact?: boolean;
 }) {
   const [returnDrafts, setReturnDrafts] = useState<Record<string, string>>({});
   const [returnModes, setReturnModes] = useState<
@@ -2075,33 +2042,6 @@ function InvoiceLedger({
           ...data.notifications,
         ]
       : data.notifications;
-  const recordPayment = (sale: Sale) => {
-    const amount = saleBalance(sale);
-    if (!amount) return;
-    const paidAt = iso();
-    const nextSale: Sale = {
-      ...sale,
-      paid: sale.paid + amount,
-      paymentStatus: "paid",
-      payments: [
-        ...(sale.payments || []),
-        { id: makeId(), amount, method: "cash", paidAt },
-      ],
-    };
-    save({
-      ...data,
-      sales: data.sales.map((item) => (item.id === sale.id ? nextSale : item)),
-      customers: data.customers.map((item) =>
-        item.id === sale.customerId
-          ? { ...item, debt: Math.max(0, item.debt - amount) }
-          : item,
-      ),
-      notifications: notify(
-        sale.customerId ? data.customers.find((customer) => customer.id === sale.customerId)?.telegramId : sale.telegramId,
-        `✅ PAYMENT RECEIVED\n\n🧾 Invoice: ${sale.id}\n📅 Paid on: ${dateText(paidAt)}\n💰 Amount settled: ${money(amount)}\n\nThank you. This invoice is now paid in full.`,
-      ),
-    });
-  };
   const returnItem = (sale: Sale, item: SaleItem) => {
     const itemKey = item.id || item.productId;
     const key = `${sale.id}:${itemKey}`;
@@ -2118,7 +2058,7 @@ function InvoiceLedger({
     );
     const returnedBy = returnModes[key] || "customer";
     const returnDriver = (returnDriverDetails[key] || "").trim();
-    if (!quantity || (returnedBy === "driver" && !returnDriver)) return;
+    if (!Number.isInteger(quantity) || quantity <= 0 || (returnedBy === "driver" && !returnDriver)) return;
     const returnedAt = iso();
     const amount = quantity * item.price;
     const debtReduction = Math.min(saleBalance(sale), amount);
@@ -2179,7 +2119,6 @@ function InvoiceLedger({
           key={sale.id}
           sale={sale}
           products={data.products}
-          compact={compact}
           returnDrafts={returnDrafts}
           returnModes={returnModes}
           returnDriverDetails={returnDriverDetails}
@@ -2192,7 +2131,6 @@ function InvoiceLedger({
           onReturnDriverDetails={(key, value) =>
             setReturnDriverDetails({ ...returnDriverDetails, [key]: value })
           }
-          onPay={() => recordPayment(sale)}
           onReturn={(item) => returnItem(sale, item)}
         />
       ))}
@@ -2203,32 +2141,25 @@ function InvoiceLedger({
 function InvoiceRow({
   sale,
   products,
-  compact,
   returnDrafts,
   returnModes,
   returnDriverDetails,
   onReturnDraft,
   onReturnMode,
   onReturnDriverDetails,
-  onPay,
   onReturn,
 }: {
   sale: Sale;
   products: Product[];
-  compact: boolean;
   returnDrafts: Record<string, string>;
   returnModes: Record<string, "customer" | "driver">;
   returnDriverDetails: Record<string, string>;
   onReturnDraft: (key: string, value: string) => void;
   onReturnMode: (key: string, value: "customer" | "driver") => void;
   onReturnDriverDetails: (key: string, value: string) => void;
-  onPay: () => void;
   onReturn: (item: SaleItem) => void;
 }) {
-  const balance = saleBalance(sale);
   const [returnOpen, setReturnOpen] = useState(false);
-  const returnedValue = saleReturned(sale);
-  const payments = sale.payments || [];
   const returns = sale.returnRecords || [];
   const returnedQuantity = returns.reduce((sum, entry) => sum + entry.qty, 0);
   const soldQuantity = sale.items.reduce((sum, item) => sum + item.qty, 0);
@@ -2250,35 +2181,20 @@ function InvoiceRow({
   const hasReturnableItems = sale.items.some(
     (item) => remainingForItem(item).remaining > 0,
   );
-  const lastPayment = payments.at(-1);
-  if (compact) {
-    const paidText = payments.length
-      ? payments
-          .map(
-            (payment) =>
-              `${dateText(payment.paidAt)} ${payment.method === "credit" ? "credit" : "cash"}`,
-          )
-          .join(", ")
-      : sale.paid > 0
-        ? `${dateText(sale.createdAt || sale.date)} cash`
-        : "0";
-    const returnCredits = saleReturnCredits(sale);
     return (
-      <article className="simple-customer-invoice">
-        <header className="simple-invoice-head">
-          <div>
+      <details className="simple-customer-invoice">
+        <summary className="simple-invoice-head">
+          <span>
             <b>Invoice #{sale.id.slice(-8)}</b>
             <small>{dateText(sale.createdAt || sale.date)}</small>
-          </div>
-          <div className="invoice-statuses">
-            <span className={`status-badge ${balance === 0 ? "paid" : "unpaid"}`}>
-              {balance === 0 ? "Paid" : "Unpaid"}
-            </span>
+          </span>
+          <span className="invoice-statuses">
+            <b>{money(sale.total - saleReturned(sale))}</b>
             {returnedQuantity > 0 && (
               <span className="status-badge returned">{returnStatus}</span>
             )}
-          </div>
-        </header>
+          </span>
+        </summary>
         <div className="simple-invoice-scroll">
           <table className="simple-invoice-table">
             <thead>
@@ -2289,7 +2205,6 @@ function InvoiceRow({
                 <th>Price</th>
                 <th>Quantity</th>
                 <th>Total</th>
-                <th>Paid</th>
                 <th>Returned</th>
                 <th>Delivered to</th>
               </tr>
@@ -2307,12 +2222,7 @@ function InvoiceRow({
                 );
                 const returnText = itemReturns.length
                   ? itemReturns
-                      .map(
-                        (entry) => {
-                          const amount = returnCredits.get(entry.id) || 0;
-                          return `${dateText(entry.date)}${amount ? ` (-${money(amount)})` : ""}`;
-                        },
-                      )
+                      .map((entry) => dateText(entry.date))
                       .join(", ")
                   : "0";
                 return (
@@ -2323,7 +2233,6 @@ function InvoiceRow({
                     <td>{money(item.price)}</td>
                     <td>{item.qty}</td>
                     <td>{money(item.price * item.qty)}</td>
-                    <td>{paidText}</td>
                     <td className={itemReturns.length ? "negative-value" : ""}>
                       {returnText}
                     </td>
@@ -2338,18 +2247,7 @@ function InvoiceRow({
             </tbody>
           </table>
         </div>
-        <div className="simple-invoice-totals">
-          <span>Total <b>{money(sale.total)}</b></span>
-          <span>Paid <b>{money(sale.paid)}</b></span>
-          <span>Returned <b>{money(returnedValue)}</b></span>
-          <span>Outstanding <b>{money(balance)}</b></span>
-        </div>
         <div className="invoice-action-bar compact-actions">
-          {balance > 0 && (
-            <button className="primary" type="button" onClick={onPay}>
-              Mark paid in cash
-            </button>
-          )}
           {hasReturnableItems && (
             <button
               className="secondary"
@@ -2413,214 +2311,8 @@ function InvoiceRow({
             })}
           </div>
         )}
-      </article>
+      </details>
     );
-  }
-  return (
-    <article className="invoice-card">
-      <header className="invoice-card-head">
-        <div>
-          <span className="eyebrow">INVOICE #{sale.id.slice(-8)}</span>
-          <h4>{sale.customerName}</h4>
-          <small title={sale.id}>{sale.id}</small>
-        </div>
-        <div className="invoice-statuses">
-          <span className={`status-badge ${balance === 0 ? "paid" : "unpaid"}`}>
-            {balance === 0 ? "Paid" : "Unpaid"}
-          </span>
-          <span className={`status-badge ${returnedQuantity ? "returned" : "neutral"}`}>
-            {returnStatus}
-          </span>
-          {sale.lost && <span className="status-badge negotiated">Final price</span>}
-        </div>
-      </header>
-
-      <div className="invoice-summary-grid">
-        <div>
-          <small>Collected / delivered</small>
-          <b>{dateText(sale.createdAt || sale.date)}</b>
-        </div>
-        <div>
-          <small>Delivery</small>
-          <b>
-            {sale.deliveredByDriver
-              ? `Driver · ${sale.driverDetails || "No details"}`
-              : "Customer at store"}
-          </b>
-        </div>
-        <div>
-          <small>Original total</small>
-          <b>{money(sale.total)}</b>
-        </div>
-        <div>
-          <small>Returned value</small>
-          <b className={returnedValue ? "danger" : ""}>{money(returnedValue)}</b>
-        </div>
-        <div>
-          <small>Paid amount</small>
-          <b className={sale.paid ? "good-text" : ""}>{money(sale.paid)}</b>
-        </div>
-        <div>
-          <small>Outstanding</small>
-          <b className={balance ? "danger" : "good-text"}>{money(balance)}</b>
-        </div>
-      </div>
-
-      <section className="invoice-items-block">
-        <div className="invoice-section-title">
-          <b>Items</b>
-          <small>{soldQuantity} pair(s)</small>
-        </div>
-        {sale.items.map((item) => {
-          const itemReturn = remainingForItem(item);
-          return (
-            <div className="invoice-item-row" key={item.id || item.productId}>
-              <div>
-                <b>{item.name}</b>
-                <small>
-                  Quantity {item.qty} · Unit price {money(item.price)}
-                </small>
-              </div>
-              {itemReturn.returned > 0 && (
-                <span className="item-returned">
-                  {itemReturn.returned} returned
-                </span>
-              )}
-              <strong>{money(item.price * item.qty)}</strong>
-            </div>
-          );
-        })}
-      </section>
-
-      <section className="invoice-timeline">
-        <div className="invoice-section-title">
-          <b>Invoice history</b>
-          <small>All dates are Gregorian</small>
-        </div>
-        <div className="timeline-event">
-          <span>👟</span>
-          <div>
-            <b>Items delivered</b>
-            <small>{dateText(sale.createdAt || sale.date)}</small>
-          </div>
-        </div>
-        {payments.map((payment) => (
-          <div className="timeline-event payment" key={payment.id}>
-            <span>✓</span>
-            <div>
-              <b>Payment received · {money(payment.amount)}</b>
-              <small>{dateText(payment.paidAt)}</small>
-            </div>
-          </div>
-        ))}
-        {!payments.length && sale.paid > 0 && (
-          <div className="timeline-event payment">
-            <span>✓</span>
-            <div>
-              <b>Payment recorded · {money(sale.paid)}</b>
-              <small>{dateText(lastPayment?.paidAt || sale.createdAt || sale.date)}</small>
-            </div>
-          </div>
-        )}
-        {returns.map((entry) => (
-          <div className="timeline-event returned" key={entry.id}>
-            <span>↩</span>
-            <div>
-              <b>
-                {entry.productName} · {entry.qty} returned · {money(entry.amount)}
-              </b>
-              <small>
-                {dateText(entry.date)} ·{" "}
-                {entry.returnedBy === "driver"
-                  ? `Driver: ${entry.driverDetails || "No details"}`
-                  : "Returned by customer"}
-              </small>
-            </div>
-          </div>
-        ))}
-        {!payments.length && !returns.length && (
-          <small className="timeline-empty">No payment or return events yet.</small>
-        )}
-      </section>
-
-      <div className="invoice-action-bar">
-        {balance > 0 && (
-          <button className="primary" type="button" onClick={onPay}>
-            Mark paid in full
-          </button>
-        )}
-        {hasReturnableItems && (
-          <button
-            className="secondary"
-            type="button"
-            onClick={() => setReturnOpen((open) => !open)}
-          >
-            {returnOpen ? "Close return form" : "Return an item"}
-          </button>
-        )}
-      </div>
-
-      {returnOpen && hasReturnableItems && (
-        <div className="invoice-return-panel">
-          <div className="invoice-section-title">
-            <b>Record an item return</b>
-            <small>Only items still held by the customer are listed.</small>
-          </div>
-          {sale.items.map((item) => {
-          const itemKey = item.id || item.productId;
-          const key = `${sale.id}:${itemKey}`;
-          const remaining = remainingForItem(item).remaining;
-          const mode = returnModes[key] || "customer";
-          return remaining > 0 ? (
-            <div className="return-control" key={itemKey}>
-              <small>
-                {item.name} · {remaining} available to return
-              </small>
-              <div className="return-fields">
-                <input
-                  type="number"
-                  min="1"
-                  max={remaining}
-                  placeholder="Qty"
-                  value={returnDrafts[key] || ""}
-                  onChange={(event) => onReturnDraft(key, event.target.value)}
-                />
-                <select
-                  value={mode}
-                  onChange={(event) =>
-                    onReturnMode(
-                      key,
-                      event.target.value as "customer" | "driver",
-                    )
-                  }
-                >
-                  <option value="customer">Returned by customer</option>
-                  <option value="driver">Returned by driver</option>
-                </select>
-                {mode === "driver" && (
-                  <input
-                    placeholder="Driver name / phone / details"
-                    value={returnDriverDetails[key] || ""}
-                    onChange={(event) =>
-                      onReturnDriverDetails(key, event.target.value)
-                    }
-                  />
-                )}
-                <button
-                  className="danger-button"
-                  type="button"
-                  onClick={() => onReturn(item)}
-                >
-                  Confirm return
-                </button>
-              </div>
-            </div>
-          ) : null;
-        })}
-        </div>
-      )}
-    </article>
-  );
 }
 
 function Customers({
@@ -2636,6 +2328,9 @@ function Customers({
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [accountPayment, setAccountPayment] = useState("");
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [paymentDate, setPaymentDate] = useState(() => iso().slice(0, 10));
+  const [savingPayment, setSavingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [editor, setEditor] = useState<{ id?: string; name: string; code: string; phone: string }>();
   const [customerError, setCustomerError] = useState("");
@@ -2662,38 +2357,26 @@ function Customers({
   const invoices = allInvoices.filter((sale) =>
     inDateRange(sale.createdAt || sale.date),
   );
-  const selectedAccountPayments = selected
-    ? data.accountPayments.filter(
-        (payment) =>
-          payment.customerId === selected.id && inDateRange(payment.paidAt),
-      )
-    : [];
-  const totals = customerStatementTotals(allInvoices,
-    data.accountPayments.filter((payment) => payment.customerId === selected?.id));
-  const cashPaymentHistory = [
-    ...invoices.flatMap((sale) =>
-      (sale.payments || [])
-        .filter(
-          (payment) =>
-            payment.method !== "account" && payment.method !== "credit",
-        )
-        .map((payment) => ({
-          id: payment.id,
-          paidAt: payment.paidAt,
-          amount: payment.amount,
-          source: `Invoice #${sale.id.slice(-8)}`,
-        })),
-    ),
-    ...selectedAccountPayments.map((payment) => ({
-      id: payment.id,
-      paidAt: payment.paidAt,
-      amount: payment.amount,
-      source: "Account payment",
-    })),
-  ].sort(
-    (first, second) =>
-      new Date(second.paidAt).getTime() - new Date(first.paidAt).getTime(),
-  );
+  const invalidRange = Boolean(fromDate && toDate && fromDate > toDate);
+  type AccountTotals = { opening: number; goods: number; payments: number; balance: number };
+  const reportKey = JSON.stringify([selectedId, fromDate, toDate]);
+  const [reportResult, setReportResult] = useState<{ key: string; data: StoreData; totals?: AccountTotals; error?: string }>();
+  const currentReport = reportResult?.key === reportKey && reportResult.data === data ? reportResult : undefined;
+  const report = currentReport?.totals;
+  const reportError = currentReport?.error;
+  useEffect(() => {
+    if (!selectedId || invalidRange) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ from: fromDate, to: toDate });
+    void request<AccountTotals>(
+      `/customers/${encodeURIComponent(selectedId)}/statement?${params}`, { signal: controller.signal },
+    ).then((result) => {
+      if (!controller.signal.aborted) setReportResult({ key: reportKey, data, totals: result });
+    }).catch((error) => {
+      if (!controller.signal.aborted) setReportResult({ key: reportKey, data, error: error.message || "Unable to read account totals." });
+    });
+    return () => controller.abort();
+  }, [selectedId, invalidRange, fromDate, toDate, data, reportKey]);
   const invoicesPerPage = 5;
   const invoicePageCount = Math.max(
     1,
@@ -2705,84 +2388,40 @@ function Customers({
     activeInvoicePage * invoicesPerPage,
   );
   const registerAccountPayment = async () => {
-    if (!selected) return;
-    const amount = Number(accountPayment);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setPaymentError("Enter a valid payment amount.");
+    if (!selected || savingPayment) return;
+    const amount = Math.round(Number(accountPayment) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0 || !paymentDate || paymentDate > iso().slice(0, 10)) {
+      setPaymentError("Enter a positive amount and a payment date up to today.");
       return;
     }
-    let remaining = amount + Number(selected.credit || 0);
-    const paidAt = iso();
-    const allocations: { invoiceId: string; amount: number }[] = [];
-    const replacements = new Map<string, Sale>();
-    const oldestUnpaid = [...allInvoices]
-      .sort(
-        (first, second) =>
-          new Date(first.createdAt || first.date).getTime() -
-          new Date(second.createdAt || second.date).getTime(),
-      )
-      .filter((sale) => saleBalance(sale) > 0);
-    for (const sale of oldestUnpaid) {
-      const balance = saleBalance(sale);
-      if (remaining < balance) break;
-      remaining -= balance;
-      allocations.push({ invoiceId: sale.id, amount: balance });
-      replacements.set(sale.id, {
-        ...sale,
-        paid: sale.paid + balance,
-        paymentStatus: "paid",
-        payments: [
-          ...(sale.payments || []),
-          { id: makeId(), amount: balance, method: "account", paidAt },
-        ],
-      });
-    }
-    const allocatedAmount = allocations.reduce(
-      (sum, allocation) => sum + allocation.amount,
-      0,
-    );
+    const now = iso();
+    const paidAt = paymentDate === now.slice(0, 10) ? now : new Date(paymentDate).toISOString();
     const payment: AccountPayment = {
-      id: makeId(),
-      customerId: selected.id,
-      amount,
-      paidAt,
-      allocatedAmount,
-      creditAmount: remaining,
-      allocations,
+      id: makeId(), customerId: selected.id, amount, paidAt,
+      allocatedAmount: 0, creditAmount: 0, allocations: [],
     };
-    const nextBalance = Math.max(
-      0,
-      selected.debt - allocatedAmount - remaining,
-    );
-    const notice: Notification | null = selected.telegramId
-      ? {
-          id: makeId(),
-          telegramId: selected.telegramId,
-          channel: "telegram",
-          message: `✅ PAYMENT RECEIVED\n\n📅 ${dateText(paidAt)}\n💰 Payment: ${money(amount)}\n🧾 Applied to invoices: ${money(allocatedAmount)}\n💳 Account credit: ${money(remaining)}\n📌 Remaining balance: ${money(nextBalance)}`,
-          sentAt: paidAt,
-          delivered: false,
-        }
-      : null;
-    const saved = await save({
-      ...data,
-      sales: data.sales.map((sale) => replacements.get(sale.id) || sale),
-      customers: data.customers.map((customer) =>
-        customer.id === selected.id
-          ? {
-              ...customer,
-              debt: Math.max(0, customer.debt - allocatedAmount),
-              credit: remaining,
-            }
-          : customer,
-      ),
-      accountPayments: [payment, ...data.accountPayments],
-      notifications: notice ? [notice, ...data.notifications] : data.notifications,
-    });
-    if (saved) {
+    const notice: Notification | null = selected.telegramId ? {
+      id: makeId(), telegramId: selected.telegramId, channel: "telegram",
+      message: `✅ PAYMENT RECEIVED\n\n📅 ${dateText(paidAt)}\n💰 Payment: ${money(amount)}`,
+      sentAt: now, delivered: false,
+    } : null;
+    setSavingPayment(true);
+    setPaymentError("");
+    try {
+      const saved = await save({
+        ...data,
+        customers: data.customers.map((customer) => customer.id === selected.id
+          ? { ...customer, credit: Math.round((Number(customer.credit || 0) + amount) * 100) / 100 }
+          : customer),
+        accountPayments: [payment, ...data.accountPayments],
+        notifications: notice ? [notice, ...data.notifications] : data.notifications,
+      });
+      if (!saved) return setPaymentError("The payment could not be saved.");
+      setPaymentOpen(false);
       setAccountPayment("");
-      setPaymentError("");
-    } else setPaymentError("The payment could not be saved.");
+    } finally {
+      setSavingPayment(false);
+    }
   };
   return (
     <div className="customer-ledger">
@@ -2846,9 +2485,12 @@ function Customers({
           <button
             className={`customer-row customer-select ${selectedId === customer.id ? "selected" : ""}`}
             key={customer.id}
+            disabled={savingPayment}
             onClick={() => {
               setSelectedId(customer.id);
               setInvoicePage(1);
+              setPaymentOpen(false);
+              setAccountPayment("");
             }}
           >
             <span className="avatar">{customer.name[0]}</span>
@@ -2856,10 +2498,6 @@ function Customers({
               <b>{customer.name}</b>
               <small>{[customer.code, customer.phone, customer.telegramId ? "Telegram connected" : "Telegram not connected"].filter(Boolean).join(" · ")}</small>
             </span>
-            <strong className={customerBalance(customer) ? "danger" : "good-text"}>
-              {money(customerBalance(customer))}
-              <small> outstanding</small>
-            </strong>
           </button>
         ))}
         {!customers.length && (
@@ -2876,11 +2514,7 @@ function Customers({
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h3>{selected.name}&apos;s invoices</h3>
-              <p>
-                {invoices.length} invoice(s) · Outstanding{" "}
-                {money(customerBalance(selected))} · Credit {money(Number(selected.credit || 0))}
-              </p>
+              <h3>{selected.name}&apos;s account</h3>
             </div>
             <button type="button" className="secondary" onClick={() => {
               setCustomerError("");
@@ -2888,6 +2522,11 @@ function Customers({
             }}>Edit customer</button>
           </div>
           <div className="customer-statement-tools">
+            <button className="primary" type="button" disabled={savingPayment} onClick={() => {
+              setPaymentError("");
+              setPaymentDate(iso().slice(0, 10));
+              setPaymentOpen((open) => !open);
+            }} aria-expanded={paymentOpen}>Record payment</button>
             <label>
               From
               <input type="date" value={fromDate} onChange={(event) => { setFromDate(event.target.value); setInvoicePage(1); }} />
@@ -2899,59 +2538,58 @@ function Customers({
             <button
               className="secondary"
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const params = new URLSearchParams();
                 if (fromDate) params.set("from", fromDate);
                 if (toDate) params.set("to", toDate);
-                window.open(api(`/customers/${encodeURIComponent(selected.id)}/statement.pdf?${params}`), "_blank");
+                const url = api(`/customers/${encodeURIComponent(selected.id)}/statement.pdf?${params}`);
+                try {
+                  let result = await fetch(url, { credentials: "include" });
+                  if (result.status === 401 && await refreshSession()) {
+                    result = await fetch(url, { credentials: "include" });
+                  }
+                  if (!result.ok) throw new Error("Unable to download the statement.");
+                  const href = URL.createObjectURL(await result.blob());
+                  const link = document.createElement("a");
+                  link.href = href;
+                  link.download = `statement-${selected.id}.pdf`;
+                  link.click();
+                  window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+                } catch {
+                  window.alert("Unable to download the statement. Check your session and date range.");
+                }
               }}
+              disabled={invalidRange}
             >
               Download PDF
             </button>
           </div>
-          <h4>Account totals · All dates</h4>
-          <div className="statement-summary">
-            {statementTotalRows(totals).map(([label, amount]) => (
-              <div key={label}><small>{label}</small><b>{label === "Net balance"
-                ? signedBalance(amount, money) : money(amount)}</b></div>
-            ))}
-          </div>
-          <small>+ Customer owes the store · − Store owes the customer</small>
-          {cashPaymentHistory.length > 0 && (
-            <div className="cash-payment-history">
-              <div className="simple-section-title">Cash payments</div>
-              <div className="simple-invoice-scroll">
-                <table className="simple-invoice-table payment-history-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Source</th>
-                      <th>Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cashPaymentHistory.map((payment) => (
-                      <tr key={payment.id}>
-                        <td>{dateText(payment.paidAt)}</td>
-                        <td>{payment.source}</td>
-                        <td>{money(payment.amount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+          {invalidRange && <p className="form-error">Select a valid date range.</p>}
+          {reportError && <p className="form-error">{reportError}</p>}
+          {report && (
+            <div className="statement-summary">
+              {fromDate && <div><small>Opening balance</small><b>{report.opening > 0 ? "+" : ""}{money(report.opening)}</b></div>}
+              <div><small>Net goods</small><b>{money(report.goods)}</b></div>
+              <div><small>Payments received</small><b>{money(report.payments)}</b></div>
+              <div><small>Balance due</small><b className={report.balance > 0 ? "danger" : ""}>{report.balance > 0 ? "+" : ""}{money(report.balance)}</b></div>
             </div>
           )}
-          <div className="account-payment-box">
-            <input type="number" min="0.01" step="0.01" placeholder="Payment amount (AED)" value={accountPayment} onChange={(event) => setAccountPayment(event.target.value)} />
-            <button className="primary" type="button" onClick={() => void registerAccountPayment()}>Record account payment</button>
-          </div>
-          {paymentError && <div className="form-error">{paymentError}</div>}
+          {paymentOpen && (
+            <form className="account-payment-box" onSubmit={(event) => {
+              event.preventDefault();
+              void registerAccountPayment();
+            }}>
+              <label>Amount (AED)<input required autoFocus type="number" min="0.01" step="0.01" value={accountPayment} onChange={(event) => setAccountPayment(event.target.value)} /></label>
+              <label>Payment date<input required type="date" max={iso().slice(0, 10)} value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} /></label>
+              <button className="primary" disabled={savingPayment}>Save payment</button>
+              <button type="button" className="secondary" disabled={savingPayment} onClick={() => setPaymentOpen(false)}>Cancel</button>
+              {paymentError && <div className="form-error">{paymentError}</div>}
+            </form>
+          )}
           <InvoiceLedger
             data={data}
             save={save}
             sales={visibleInvoices}
-            compact
           />
           {invoices.length > invoicesPerPage && (
             <div className="pagination">

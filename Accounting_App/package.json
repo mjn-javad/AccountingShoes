@@ -17,7 +17,7 @@
     "db:setup": "node --no-warnings server/setup-mysql.mjs",
     "db:migrate": "node --no-warnings server/init-db.mjs",
     "db:restore": "node --no-warnings server/restore.mjs",
-    "test": "npm run build && node --no-warnings --test --test-concurrency=1 tests/database.test.mjs tests/api.test.mjs tests/ai-invoice.test.mjs tests/debt-ledger.test.mjs tests/rendered-html.test.mjs tests/local-production.test.mjs",
+    "test": "npm run build && node --no-warnings --test --test-concurrency=1 tests/customer-journal.test.mjs tests/database.test.mjs tests/api.test.mjs tests/ai-invoice.test.mjs tests/debt-ledger.test.mjs tests/rendered-html.test.mjs tests/local-production.test.mjs",
     "seed:hossein": "node --no-warnings server/seed-hossein-test.mjs",
     "clean:test-data": "node --no-warnings server/remove-hossein-test-data.mjs",
     "check": "npm run lint && npm test && npm run doctor",

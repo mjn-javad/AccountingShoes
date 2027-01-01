@@ -25,19 +25,13 @@ function invoiceText(invoice: Awaited<ReturnType<typeof getCustomerInvoices>>[nu
   const returns = invoice.returnRecords.length
     ? `\n↩️ Returns:\n${invoice.returnRecords.map((item) => `• ${item.productName || "Item"} × ${item.qty || 0} — ${money(Number(item.amount || 0))} on ${dateText(item.date || "")}\n  ${item.returnedBy === "driver" ? `🚚 Driver: ${item.driverDetails || "details unavailable"}` : "🤝 Returned by customer"}`).join("\n")}`
     : "";
-  const payments = invoice.payments.length
-    ? `\n💳 Payments:\n${invoice.payments.map((item) => `• ${money(Number(item.amount || 0))} on ${dateText(item.paidAt || "")} (${item.method || "other"})`).join("\n")}`
-    : "";
   return [
     `🧾 Invoice #${invoice.id}`,
     `📅 Created: ${dateText(invoice.createdAt)}`,
     items,
     `💰 Total: ${money(invoice.total)}`,
-    `💳 Payment status: ${invoice.paymentStatus}`,
-    `📌 Outstanding balance: ${money(Math.max(0, invoice.total - invoice.returnedTotal - invoice.paid))}`,
     delivery,
     returns,
-    payments,
   ].filter(Boolean).join("\n");
 }
 

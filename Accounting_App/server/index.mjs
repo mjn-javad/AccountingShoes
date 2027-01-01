@@ -1,7 +1,7 @@
 import http from "node:http";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
-import { customerStatementTotals, saleReturnCredits, signedBalance, statementTotalRows } from "../lib/customer-statement.mjs";
+import { createStatementPdf } from "./customer-statement-pdf.mjs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
   initializeDatabase,
   getProductImage,
   loadState,
+  loadCustomerStatement,
   query,
   recordSystemError,
   saveState,
@@ -32,7 +33,6 @@ import {
 } from "./ai-agent.mjs";
 import { transcribeAudio } from "./ai-transcription.mjs";
 import { createInvoiceFromAiDraft } from "./invoice-service.mjs";
-import PDFDocument from "pdfkit";
 
 export { closeDatabase };
 
@@ -140,181 +140,6 @@ function readBuffer(request, maximumBytes = MAX_AUDIO_BYTES) {
   });
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function createCustomerStatementPdf(customer, sales, accountPayments, products, from, to) {
-  return new Promise((resolvePdf, rejectPdf) => {
-    const document = new PDFDocument({ size: "A4", layout: "landscape", margin: 28, bufferPages: true });
-    const chunks = [];
-    document.on("data", (chunk) => chunks.push(chunk));
-    document.on("end", () => resolvePdf(Buffer.concat(chunks)));
-    document.on("error", rejectPdf);
-    const font = ["C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find(existsSync);
-    if (font) document.font(font);
-    const moneyText = (value) => `${Number(value || 0).toLocaleString("en-US")} AED`;
-    const cleanText = (value) => String(value || "").replace(/[·–—]/g, "-");
-    const returned = (sale) => (sale.returnRecords || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-    const purchases = sales.reduce((sum, sale) => sum + Number(sale.total || 0) - returned(sale), 0);
-    const directPayments = sales.reduce((sum, sale) => sum + (sale.payments || []).filter((payment) => payment.method !== "account").reduce((total, payment) => total + Number(payment.amount || 0), 0), 0);
-    const accountPaid = accountPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-    const balance = Math.max(0, Number(customer.debt || 0) - Number(customer.credit || 0));
-    document.fontSize(18).text("CUSTOMER STATEMENT", { align: "center" });
-    document.moveDown(0.5).fontSize(11).text(cleanText(customer.name), { align: "center" });
-    document.fontSize(9).fillColor("#666666").text(`Period: ${from || "All dates"} to ${to || "Today"}`, { align: "center" });
-    document.moveDown(1).fillColor("#000000");
-    const summaryY = document.y;
-    [["Purchases", purchases], ["Payments", directPayments + accountPaid], ["Credit", customer.credit || 0], ["Balance", balance]].forEach(([label, value], index) => {
-      const x = 42 + index * 128;
-      document.rect(x, summaryY, 120, 42).stroke("#dddddd");
-      document.fontSize(8).fillColor("#666666").text(String(label), x + 7, summaryY + 7, { width: 106 });
-      document.fontSize(10).fillColor("#000000").text(moneyText(value), x + 7, summaryY + 22, { width: 106 });
-    });
-    document.x = 42;
-    document.y = summaryY + 58;
-    for (const sale of sales) {
-      if (document.y > 690) document.addPage();
-      document.fontSize(10).fillColor("#000000").text(`Invoice ${sale.id}  |  ${new Date(sale.createdAt || sale.date).toLocaleString("en-GB")}`, 42, document.y, { width: 511 });
-      document.fontSize(8).fillColor("#666666").text(`Total ${moneyText(sale.total)}  |  Paid ${moneyText(sale.paid)}  |  Returned ${moneyText(returned(sale))}`);
-      document.moveDown(0.35);
-      for (const item of sale.items || []) {
-        document.fontSize(9).fillColor("#000000").text(`${cleanText(item.name)}  |  ${item.qty} x ${moneyText(item.price)}  |  ${moneyText(Number(item.qty) * Number(item.price))}`, 52, document.y, { width: 501 });
-      }
-      for (const entry of sale.returnRecords || []) {
-        document.fontSize(8).fillColor("#8a3d6b").text(`RETURN: ${cleanText(entry.productName)} x ${entry.qty} - ${moneyText(entry.amount)} - ${new Date(entry.date).toLocaleString("en-GB")}`, 52, document.y, { width: 501 });
-      }
-      document.moveDown(0.45).strokeColor("#dddddd").moveTo(42, document.y).lineTo(553, document.y).stroke();
-      document.moveDown(0.55);
-    }
-    if (accountPayments.length) {
-      if (document.y > 700) document.addPage();
-      document.fontSize(11).fillColor("#000000").text("ACCOUNT PAYMENTS");
-      accountPayments.forEach((payment) => document.fontSize(9).text(`${new Date(payment.paidAt).toLocaleString("en-GB")}  |  ${moneyText(payment.amount)}  |  Applied ${moneyText(payment.allocatedAmount)}  |  Credit ${moneyText(payment.creditAmount)}`));
-    }
-    document.moveDown(1).fontSize(12).fillColor("#000000").text(`FINAL OUTSTANDING BALANCE: ${moneyText(balance)}`, 42, document.y, { width: 511, align: "right" });
-    document.end();
-  });
-}
-
-export function createSimpleCustomerStatementPdf(customer, sales, accountPayments, products, from, to, totals) {
-  return new Promise((resolvePdf, rejectPdf) => {
-    const document = new PDFDocument({ size: "A4", layout: "landscape", margin: 28, bufferPages: true });
-    const chunks = [];
-    document.on("data", (chunk) => chunks.push(chunk));
-    document.on("end", () => resolvePdf(Buffer.concat(chunks)));
-    document.on("error", rejectPdf);
-    const font = ["C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find(existsSync);
-    if (font) document.font(font);
-    const money = (value) => Number(value || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
-    const moneyText = (value) => `${money(value)} AED`;
-    const cleanText = (value) => String(value || "").replace(/[\u00b7\u2013\u2014]/g, "-");
-    const dateText = (value) => {
-      const date = new Date(value);
-      if (!value || Number.isNaN(date.getTime())) return "0";
-      return [String(date.getDate()).padStart(2, "0"), String(date.getMonth() + 1).padStart(2, "0"), date.getFullYear()].join("-");
-    };
-    const productById = new Map((products || []).map((product) => [String(product.id), product]));
-    const left = 28;
-    const tableWidth = document.page.width - 56;
-    const columns = [["code shoe", 72], ["color", 70], ["size", 44], ["price", 64], ["quantity", 55], ["total", 66], ["paid", 100], ["returned", 145], ["delivered to", tableWidth - 616]];
-    const drawCell = (text, x, y, width, height, align = "left", fontSize = 8) => {
-      document.rect(x, y, width, height).strokeColor("#d7dce2").lineWidth(0.6).stroke();
-      document.fontSize(fontSize).fillColor("#17202a").text(cleanText(text), x + 4, y + 6, {
-        width: width - 8, height: height - 8, align, ellipsis: true,
-      });
-    };
-    const drawHeader = (y) => {
-      let x = left;
-      document.save().fillColor("#f1f3f5").rect(left, y, tableWidth, 26).fill().restore();
-      for (const [label, width] of columns) {
-        drawCell(label, x, y, width, 26);
-        x += width;
-      }
-      return y + 26;
-    };
-    const startPage = (continued = false) => {
-      if (continued) document.addPage();
-      document.fontSize(15).fillColor("#111111").text("CUSTOMER STATEMENT", left, 28, { width: tableWidth, align: "center" });
-      document.fontSize(10).text(cleanText(customer.name), left, 49, { width: tableWidth, align: "center" });
-      document.fontSize(8).fillColor("#5d6772").text(`Period: ${from || "All dates"} to ${to || "Today"}`, left, 65, { width: tableWidth, align: "center" });
-      return drawHeader(87);
-    };
-    let y = startPage();
-    const rowHeight = 34;
-    for (const sale of sales) {
-      const payments = sale.payments || [];
-      const paidDate = payments.length
-        ? dateText([...payments].sort((a, b) => new Date(b.paidAt) - new Date(a.paidAt))[0].paidAt)
-        : sale.paymentStatus === "paid" || Number(sale.paid || 0) > 0 ? dateText(sale.createdAt || sale.date) : "0";
-      for (const item of sale.items || []) {
-        if (y + rowHeight > document.page.height - 94) y = startPage(true);
-        const product = productById.get(String(item.productId));
-        const nameParts = String(item.name || "").split(/\s*[\u00b7|]\s*/);
-        const itemReturns = (sale.returnRecords || []).filter((entry) =>
-          item.id ? String(entry.saleItemId || "") === String(item.id) : String(entry.productId) === String(item.productId),
-        );
-        const returnText = itemReturns.length ? itemReturns.map((entry) => {
-          const credit = saleReturnCredits(sale).get(entry.id) || 0;
-          return `${dateText(entry.date)}${credit ? ` (-${moneyText(credit)})` : ""}`;
-        }).join("; ") : "0";
-        const values = [
-          product?.code || nameParts[0] || "-",
-          product?.color || nameParts[2] || "-",
-          item.size || String(item.name || "").match(/Size\s+([^\u00b7|]+)/i)?.[1]?.trim() || "-",
-          money(item.price), money(item.qty), money(Number(item.price || 0) * Number(item.qty || 0)),
-          paidDate, returnText,
-          sale.deliveredByDriver ? `driver-${sale.driverDetails || ""}` : "you",
-        ];
-        let x = left;
-        values.forEach((value, index) => {
-          drawCell(value, x, y, columns[index][1], rowHeight, index >= 2 && index <= 5 ? "center" : "left", index >= 6 ? 7.5 : 8);
-          x += columns[index][1];
-        });
-        y += rowHeight;
-      }
-    }
-    const cashPayments = [
-      ...sales.flatMap((sale) => (sale.payments || [])
-        .filter((payment) => payment.method !== "account" && payment.method !== "credit")
-        .map((payment) => ({ id: payment.id, paidAt: payment.paidAt, amount: payment.amount, source: `Invoice #${String(sale.id).slice(-8)}` }))),
-      ...accountPayments.map((payment) => ({ id: payment.id, paidAt: payment.paidAt, amount: payment.amount, source: "Account payment" })),
-    ].sort((a, b) => new Date(b.paidAt) - new Date(a.paidAt));
-    if (cashPayments.length) {
-      if (y + 52 > document.page.height - 28) {
-        document.addPage();
-        y = 35;
-      } else {
-        y += 14;
-      }
-      document.fontSize(10).fillColor("#111111").text("CASH PAYMENTS", left, y);
-      y += 20;
-      for (const payment of cashPayments) {
-        if (y + 22 > document.page.height - 28) {
-          document.addPage();
-          y = 35;
-        }
-        drawCell(dateText(payment.paidAt), left, y, 110, 22);
-        drawCell(payment.source, left + 110, y, 180, 22);
-        drawCell(moneyText(payment.amount), left + 290, y, 110, 22, "right");
-        y += 22;
-      }
-    }
-    if (y + 145 > document.page.height - 28) {
-      document.addPage();
-      y = 42;
-    } else {
-      y += 14;
-    }
-    document.fontSize(10).fillColor("#111111").text("ACCOUNT TOTALS - ALL DATES", left, y);
-    y += 20;
-    for (const [label, value] of statementTotalRows(totals)) {
-      document.fontSize(9).fillColor("#20262d").text(label, left, y, { width: 155 });
-      document.fontSize(9).text(label === "Net balance" ? signedBalance(value, moneyText) : moneyText(value),
-        left + 155, y, { width: 110, align: "right" });
-      y += 18;
-    }
-    document.fontSize(8).text("+ Customer owes the store / - Store owes the customer", left, y + 3);
-    document.end();
-  });
-}
 
 function readCookies(request) {
   const result = {};
@@ -597,6 +422,12 @@ export function createApiServer() {
               products: input.state.products,
               customers: input.state.customers,
               sales: input.state.sales,
+              accountPayments: input.state.accountPayments || current.accountPayments,
+              notifications: [
+                ...current.notifications,
+                ...(input.state.notifications || []).filter((notice) =>
+                  !current.notifications.some((saved) => saved.id === notice.id)),
+              ],
               heldSales: input.state.heldSales,
               cashCloses: input.state.cashCloses,
               transactions: mergeTransactions(
@@ -628,28 +459,28 @@ export function createApiServer() {
         return json(response, 200, { ok: true, ...saved });
       }
 
-      const statementMatch = url.pathname.match(/^\/api\/customers\/([^/]+)\/statement\.pdf$/);
+      const statementMatch = url.pathname.match(/^\/api\/customers\/([^/]+)\/statement(\.pdf)?$/);
       if (statementMatch && request.method === "GET") {
         const user = await requireUser(request, response, ["manager", "cashier"]);
         if (!user) return;
         userForLog = user;
-        const state = await loadState();
-        const customerId = decodeURIComponent(statementMatch[1]);
-        const customer = state.customers.find((item) => String(item.id) === customerId);
-        if (!customer) return json(response, 404, { error: "CUSTOMER_NOT_FOUND", message: "Customer was not found.", requestId });
+        const id = decodeURIComponent(statementMatch[1]);
         const from = url.searchParams.get("from") || "";
         const to = url.searchParams.get("to") || "";
-        const inRange = (value) => { const day = new Date(value).toISOString().slice(0, 10); return (!from || day >= from) && (!to || day <= to); };
-        const allSales = state.sales.filter((sale) => sale.customerId === customer.id ||
-          (!sale.customerId && customer.telegramId && sale.telegramId === customer.telegramId));
-        const allPayments = (state.accountPayments || []).filter((payment) => payment.customerId === customer.id);
-        const sales = allSales.filter((sale) => inRange(sale.createdAt || sale.date))
-          .sort((a, b) => new Date(a.createdAt || a.date) - new Date(b.createdAt || b.date));
-        const accountPayments = allPayments.filter((payment) => inRange(payment.paidAt));
-        const pdf = await createSimpleCustomerStatementPdf(customer, sales, accountPayments, state.products, from, to,
-          customerStatementTotals(allSales, allPayments));
-        await audit(user.id, "CUSTOMER_STATEMENT_PDF", "customer", customer.id, { from, to, invoiceCount: sales.length });
-        response.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": pdf.length, "Content-Disposition": `attachment; filename="statement-${String(customer.id).replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf"`, "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "cross-origin" });
+        const validDay = (value) => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) &&
+          Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value);
+        if (!validDay(from) || !validDay(to) || (from && to && from > to)) {
+          return json(response, 400, { error: "INVALID_STATEMENT_RANGE", message: "Select a valid date range.", requestId });
+        }
+        const details = Boolean(statementMatch[2]);
+        const statement = await loadCustomerStatement(id, { from, to, details });
+        if (!statement) return json(response, 404, { error: "CUSTOMER_NOT_FOUND", message: "Customer was not found.", requestId });
+        if (!details) return json(response, 200, statement, { "Cache-Control": "no-store" });
+        const pdf = await createStatementPdf(statement, from, to);
+        await audit(user.id, "CUSTOMER_STATEMENT_PDF", "customer", id, { from, to });
+        response.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": pdf.length,
+          "Content-Disposition": `attachment; filename="statement-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf"`,
+          "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "cross-origin" });
         response.end(pdf);
         return;
       }

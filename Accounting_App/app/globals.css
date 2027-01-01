@@ -766,10 +766,14 @@ select:focus {
   background: #fbfcfd;
   border-bottom: 1px solid var(--line);
 }
-.simple-invoice-head > div:first-child {
+.simple-invoice-head > :first-child {
   display: grid;
   gap: 3px;
 }
+summary.simple-invoice-head { cursor: pointer; }
+summary.simple-invoice-head::before { content: "+"; color: var(--muted); }
+.simple-customer-invoice[open] > summary.simple-invoice-head::before { content: "−"; }
+summary.simple-invoice-head > :first-child { flex: 1; }
 .simple-invoice-head small {
   color: var(--muted);
 }
@@ -1067,7 +1071,7 @@ select:focus {
 }
 .customer-statement-tools {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 10px;
   align-items: end;
   padding: 14px;
@@ -1097,9 +1101,17 @@ select:focus {
 }
 .account-payment-box {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  align-items: end;
   gap: 10px;
   margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.account-payment-box label { margin: 0; }
+@media (max-width: 760px) {
+  .account-payment-box { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 900px) {
   .customer-ledger {
